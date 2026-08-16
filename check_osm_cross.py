@@ -20,7 +20,7 @@ import html
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 SPARQL_ENDPOINT = "https://query.wikidata.org/sparql"
-ISSUE_URL = "https://github.com/salgo60/svenska-grillplatser/issues/2"
+ISSUE_URL = "https://github.com/salgo60/svenska-grillplatser/issues/3"
 
 OVERPASS_QUERY = """
 [out:json][timeout:120];
@@ -56,14 +56,24 @@ ORDER BY ?itemLabel
 """
 
 
-def fetch_overpass(query):
-    req = urllib.request.Request(
-        OVERPASS_URL,
-        data=query.encode("utf-8"),
-        headers={"User-Agent": "svenska-grillplatser-osm-cross/1.0 (github.com/salgo60/svenska-grillplatser)"},
-    )
-    with urllib.request.urlopen(req, timeout=180) as resp:
-        return json.loads(resp.read())
+def fetch_overpass(query, retries=3):
+    import time
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                OVERPASS_URL,
+                data=query.encode("utf-8"),
+                headers={"User-Agent": "svenska-grillplatser-osm-cross/1.0 (github.com/salgo60/svenska-grillplatser)"},
+            )
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                return json.loads(resp.read())
+        except Exception as e:
+            if attempt < retries - 1:
+                wait = 10 * (attempt + 1)
+                print(f"  Overpass fel ({e}), försöker igen om {wait}s...", flush=True)
+                time.sleep(wait)
+            else:
+                raise
 
 
 def fetch_sparql(query):
