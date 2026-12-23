@@ -75,3 +75,66 @@ test('Slite: current node and its PROV source remain separate',()=>{
   assert.equal(links.find(x=>x.kind==='note').url,'https://www.openstreetmap.org/note/4398703');
   assert.equal(item.osmRefs.length,1);
 });
+
+const herrenas={poiId:67,urlId:'Herrenäs_Vindskydd',title:'Herrenäs Vindskydd',latitude:59.1159,longitude:12.18625,type:['ShelterWind','Firepit','Toilet','PicnicOther']};
+test('Herrenäs has both types but one POI',()=>{
+  const x=a.sweItem(herrenas);
+  assert.deepEqual(x.types,['Vindskydd','Eldstad/grillplats']);
+  assert.ok(x.url.endsWith('Herren%C3%A4s_Vindskydd'));
+  assert.equal(a.stID('poi/Herren%C3%A4s_Vindskydd'),x.id);
+  assert.equal(a.inRadius([x],x.pos,100).length,1);
+  assert.equal(a.inRadius([x],center,1000).length,0);
+});
+test('Separate SweTrails types, removed and unrelated POIs',()=>{
+  for(const type of ['ShelterWind','Firepit'])assert.equal(a.sweItem({...herrenas,type:[type]}).types.length,1);
+  for(const type of [['NotExisting','Firepit'],['ShelterUnknown'],['PicnicOther']])assert.equal(a.sweItem({...herrenas,type}),null);
+});
+test('OSM filters bus stops, reads centres and refs',()=>{
+  const elements=['lean_to','picnic_shelter','weather_shelter','public_transport'].map((s,i)=>({type:'way',id:i+1,center,tags:{amenity:'shelter',shelter_type:s,'ref:swetrails':'poi/Lovön_Vindskydd'}}));
+  const result=a.shelterOSM({elements});
+  assert.equal(result.length,3);assert.equal(result[0].st[0],'Lovön_Vindskydd');
+  assert.throws(()=>a.shelterOSM({remark:'timeout'}));
+});
+test('WD shelter classes, no project-only or duplicate matches',()=>{
+  const bindings=['Q1797440','Q96357537','Q832778'].map((type,i)=>({item:{value:i===2?'Q2':'Q1'},coord:{value:'Point(12 59)'},type:{value:type},st:{value:'Lovön_Vindskydd'}}));
+  const found=a.shelterWD({results:{bindings}});
+  assert.equal(found.length,1);assert.equal(found[0].types.length,2);
+  assert.ok(a.shelterQuery(center,250).includes('wd:Q1797440'));
+});
+test('Wikidata P12428 never counts as OSM identity',()=>{
+  const item=sample({sweID:{value:'Herrenäs_Vindskydd'}});
+  assert.deepEqual(item.sweIDs,['Herrenäs_Vindskydd']);assert.equal(item.osmRefs.length,0);
+});
+test('Swedish paging, deduplication and cache hit',async t=>{
+  let cache,calls=0;
+  global.GM_getValue=()=>cache;global.GM_setValue=(k,v)=>cache=v;
+  t.after(()=>{delete global.GM_getValue;delete global.GM_setValue});
+  const get=async url=>{assert.ok(url.includes('language=sv'));return {items:[herrenas],page:calls++,totalPages:2}};
+  for(let i=0;i<2;i++)assert.equal((await a.sweIndex(()=>true,()=>{},get,async()=>{})).length,1);
+  assert.equal(calls,2);
+});
+test('disabled and aborted SweTrails fetches stop, partial index rejected',async()=>{
+  let calls=0;
+  const get=async()=>({page:calls++,items:[herrenas],totalPages:2});
+  assert.equal(await a.sweIndex(()=>false,()=>{},get),null);assert.equal(calls,0);
+  assert.equal(await a.sweIndex(()=>!calls,()=>{},get),null);assert.equal(calls,1);
+  await assert.rejects(a.sweIndex(()=>true,()=>{},async()=>({items:[]})),/Ofullständigt/);
+});
+
+test('Round trip checks the requested OSM ID and both return links',async()=>{
+  const item={q:'Q121296284',sweIDs:['Example']},ref={type:'node',id:'3438823713'};
+  const tags={wikidata:item.q,'ref:grillplatser.nu':slug,'ref:swetrails':'poi/Example'};
+  const v=await a.fetchReturn(ref,slug,item,async url=>{
+    assert.equal(url,'https://api.openstreetmap.org/api/0.6/node/3438823713.json');
+    return {elements:[{...ref,tags}]};
+  });
+  assert.equal(v.complete,true);assert.equal(v.swe,'samma ID');
+  await assert.rejects(a.fetchReturn(ref,slug,item,async()=>({elements:[{...ref,id:42,tags}]})),/saknas/);
+});
+test('Missing link, contradicting ref, duplicate QID and API failure are distinct',async()=>{
+  const i={q:'Q1',sweIDs:[]};
+  const check=(ref,wd)=>a.checkReturn({tags:{'ref:grillplatser.nu':ref,wikidata:wd}},slug,i);
+  assert.equal(check(slug,'').wd,'saknas');assert.equal(check(slug,'Q1;Q2').wd,'konflikt');
+  assert.equal(check(slug+';other','Q1').gp,'konflikt');assert.equal(check('',i.q).complete,false);
+  await assert.rejects(a.fetchReturn({type:'way',id:'1'},slug,i,async()=>{throw Error('HTTP 429')}),/429/);
+});

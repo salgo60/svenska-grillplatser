@@ -1,19 +1,22 @@
 // ==UserScript==
 // @name         Grillplatser.nu · Wikidata ↔ OSM Audit
 // @namespace    https://github.com/salgo60/svenska-grillplatser
-// @version      0.1.3
+// @version      0.1.4
 // @description  Granska grillplatsens identitet, närliggande kandidater, omgivande ytor och OSM Notes.
 // @match        https://grillplatser.nu/Grillplats/Visa/*
 // @match        https://www.grillplatser.nu/Grillplats/Visa/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      swetrails.com
 // @connect      query.wikidata.org
 // @connect      overpass-api.de
 // @connect      api.openstreetmap.org
 // ==/UserScript==
 (function () {
   'use strict';
-  const VERSION = '0.1.3', EARTH = 6371008.8;
+  const VERSION = '0.1.4', EARTH = 6371008.8;
   const GP = 'https://grillplatser.nu/Grillplats/Visa/';
   const WD = 'https://www.wikidata.org/wiki/';
   const OSM = 'https://www.openstreetmap.org/';
@@ -56,7 +59,7 @@
   const literal = s => JSON.stringify(String(s));
   function wdQuery(slug,p,r) {
     const url=GP+encodeURIComponent(slug), values=[slug,url,'https://www.grillplatser.nu/Grillplats/Visa/'+encodeURIComponent(slug)];
-    return `SELECT DISTINCT ?item ?itemLabel ?ref ?coord ?match ?osmNode ?osmWay ?osmRelation ?noteProperty ?noteURL (EXISTS { ?item a wdno:P11693 } AS ?noNode) (EXISTS { ?item a wdno:P10689 } AS ?noWay) (EXISTS { ?item a wdno:P402 } AS ?noRelation) WHERE { { VALUES ?ref { ${values.map(literal).join(' ')} } ?item wdt:P14728 ?ref . BIND("exact" AS ?match) OPTIONAL {?item wdt:P625 ?coord .} } ${p?`UNION { SERVICE wikibase:around { ?item wdt:P625 ?coord . bd:serviceParam wikibase:center "Point(${p.lon} ${p.lat})"^^geo:wktLiteral ; wikibase:radius "${r/1000}" . } ?item wdt:P14728 ?ref . FILTER(?ref NOT IN (${values.map(literal).join(', ')})) BIND("near" AS ?match) }`:''} OPTIONAL { ?item wdt:P11693 ?osmNode . } OPTIONAL { ?item wdt:P10689 ?osmWay . } OPTIONAL { ?item wdt:P402 ?osmRelation . } OPTIONAL {
+    return `SELECT DISTINCT ?item ?itemLabel ?ref ?coord ?match ?osmNode ?osmWay ?osmRelation ?noteProperty ?noteURL ?sweID (EXISTS { ?item a wdno:P11693 } AS ?noNode) (EXISTS { ?item a wdno:P10689 } AS ?noWay) (EXISTS { ?item a wdno:P402 } AS ?noRelation) WHERE { { VALUES ?ref { ${values.map(literal).join(' ')} } ?item wdt:P14728 ?ref . BIND("exact" AS ?match) OPTIONAL {?item wdt:P625 ?coord .} } ${p?`UNION { SERVICE wikibase:around { ?item wdt:P625 ?coord . bd:serviceParam wikibase:center "Point(${p.lon} ${p.lat})"^^geo:wktLiteral ; wikibase:radius "${r/1000}" . } ?item wdt:P14728 ?ref . FILTER(?ref NOT IN (${values.map(literal).join(', ')})) BIND("near" AS ?match) }`:''} OPTIONAL { ?item wdt:P12428 ?sweID . FILTER(isLiteral(?sweID)) } OPTIONAL { ?item wdt:P11693 ?osmNode . } OPTIONAL { ?item wdt:P10689 ?osmWay . } OPTIONAL { ?item wdt:P402 ?osmRelation . } OPTIONAL {
       VALUES (?claim ?noteProperty) { (p:P11693 "P11693") (p:P10689 "P10689") (p:P402 "P402") }
       ?item ?claim ?statement .
       ?statement a wikibase:BestRank ; prov:wasDerivedFrom/pr:P854 ?noteURL .
@@ -81,8 +84,10 @@
   }
   function parseWD(data,slug) {
     if(!Array.isArray(data?.results?.bindings))throw Error('Oväntat Wikidata-svar');
-    const result=new Map();for(const b of data.results.bindings){const q=b.item?.value?.split('/').pop();if(!/^Q[1-9]\d*$/.test(q||''))continue;const ref=isUnknown(b.ref)?'':normalizedID(b.ref?.value);const old=result.get(q)||{q,label:b.itemLabel?.value||q,refs:[],points:[],osmRefs:[],osmStates:{},noteRefs:[],exact:false};if(ref&&!old.refs.includes(ref))old.refs.push(ref);const p=wkt(b.coord?.value);if(p&&!old.points.some(x=>x.lat===p.lat&&x.lon===p.lon))old.points.push(p);old.exact||=ref===slug;
+    const result=new Map();for(const b of data.results.bindings){const q=b.item?.value?.split('/').pop();if(!/^Q[1-9]\d*$/.test(q||''))continue;const ref=isUnknown(b.ref)?'':normalizedID(b.ref?.value);const old=result.get(q)||{q,label:b.itemLabel?.value||q,refs:[],points:[],osmRefs:[],osmStates:{},noteRefs:[],sweIDs:[],exact:false};if(ref&&!old.refs.includes(ref))old.refs.push(ref);const p=wkt(b.coord?.value);if(p&&!old.points.some(x=>x.lat===p.lat&&x.lon===p.lon))old.points.push(p);old.exact||=ref===slug;
       addNoteReference(old,b);
+      const sid=stID(b.sweID?.value);
+      if(sid&&!old.sweIDs.includes(sid))old.sweIDs.push(sid);
       for(const [field,type,property] of [['osmNode','node','P11693'],['osmWay','way','P10689'],['osmRelation','relation','P402']]){
         const states=old.osmStates[property]??=[];
         const mark=state=>{if(!states.includes(state))states.push(state);};
@@ -176,8 +181,113 @@
   const directMapFetch=(slug,qs,p,r)=>requestJSON('https://api.openstreetmap.org/api/0.6/map.json?bbox='+bbox(p,r).join(','),{timeout:22000}).then(d=>directMapPOIs(d,slug,qs,p,r));
   const wdSearch=(s,p,r)=>requestJSON('https://query.wikidata.org/sparql?format=json&query='+encodeURIComponent(wdQuery(s,p,r)),{headers:{Accept:'application/sparql-results+json'}}).then(d=>parseWD(d,s));
   const notesSearch=(p,r)=>requestJSON('https://api.openstreetmap.org/api/0.6/notes.json?bbox='+bbox(p,r).join(',')+'&limit=100&closed=-1').then(d=>parseNotes(d,p,r));
+  function checkReturn(e,slug,item){
+    const t=e.tags||{};
+    const split=(key,fn)=>String(t[key]||'').split(';').map(v=>v.trim()).filter(Boolean).map(fn);
+    const refs=split('ref:grillplatser.nu',normalizedID),qs=split('wikidata',s=>s),st=split('ref:swetrails',stID);
+    const compare=(values,expected)=>!values.length?'saknas':values.every(x=>x===expected)?'OK':'konflikt';
+    const gp=compare(refs,slug),wd=compare(qs,item.q);
+    const swe=item.sweIDs.length&&st.length?(st.every(x=>item.sweIDs.includes(x))&&item.sweIDs.every(x=>st.includes(x))?'samma ID':'olika ID'):'';
+    return {gp,wd,refs,qs,swe,st,complete:gp==='OK'&&wd==='OK'&&!item.conflict};
+  }
+  async function fetchReturn(ref,slug,item,get=requestJSON){
+    const data=await get('https://api.openstreetmap.org/api/0.6/'+osmKey(ref)+'.json',{label:'rundtur '+osmKey(ref),timeout:18000});
+    const e=readOSM(data).find(x=>osmKey(x)===osmKey(ref));
+    if(!e)throw Error('Begärt OSM-objekt saknas i svaret');
+    return checkReturn(e,slug,item);
+  }
+  const shelterTypes={
+    Q1797440:'Vindskydd',Q96357537:'Vindskydd med brädgolv',Q96391237:'Vindskydd med bänk',
+    Q96357520:'Slogbod',Q96310233:'Vindskydd med täckt framsida',
+    Q96650551:'Lägerplats med skydd',Q96620652:'Lägerplats med skydd',Q96650754:'Lägerplats med skydd'
+  };
+  const shelterTags={lean_to:'Vindskydd',picnic_shelter:'Rasttak',weather_shelter:'Väderskydd'};
+  function shelterQuery(p,r){
+    return `SELECT DISTINCT ?item ?itemLabel ?coord ?type ?st WHERE {
+      SERVICE wikibase:around { ?item wdt:P625 ?coord .
+        bd:serviceParam wikibase:center "Point(${p.lon} ${p.lat})"^^geo:wktLiteral ; wikibase:radius "${r/1000}" . }
+      ?item wdt:P31 ?type .
+      VALUES ?type { ${Object.keys(shelterTypes).map(q=>'wd:'+q).join(' ')} }
+      OPTIONAL { ?item wdt:P12428 ?st . FILTER(isLiteral(?st)) }
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "sv,en" . }
+    }`;
+  }
+  function stID(raw){
+    let id=String(raw||'').trim().replace(/^(?:https?:\/\/(?:www\.)?swetrails\.com\/)?(?:sv\/)?(?:map\/)?poi\//i,'');
+    try{id=decodeURIComponent(id);}catch{return '';}
+    return !id||/[/?#\\;]/.test(id)||/^\.{1,2}$/.test(id)?'':id.normalize('NFC');
+  }
+  function shelterWD(data){
+    const rows=data?.results?.bindings;
+    if(!Array.isArray(rows))throw Error('Oväntat Wikidata-svar');
+    const items=new Map();
+    for(const b of rows){
+      const id=b.item?.value?.split('/').pop(),type=b.type?.value?.split('/').pop(),pos=wkt(b.coord?.value);
+      if(!/^Q[1-9]\d*$/.test(id)||!pos||!Object.hasOwn(shelterTypes,type))continue;
+      if(!items.has(id))items.set(id,{id,pos,url:WD+id,title:b.itemLabel?.value||id,types:[],st:[]});
+      const item=items.get(id),st=stID(b.st?.value);
+      if(st&&!item.st.includes(st))item.st.push(st);
+      if(!item.types.includes(shelterTypes[type]))item.types.push(shelterTypes[type]);
+    }
+    return [...items.values()];
+  }
+  function shelterOSM(data){
+    return readOSM(data).flatMap(e=>{
+      const t=e.tags||{},pos=elementPoint(e);
+      if(t.amenity!=='shelter'||!Object.hasOwn(shelterTags,t.shelter_type)||!pos)return [];
+      return [{id:osmKey(e),url:osmURL(e),pos,title:t.name||osmKey(e),types:[shelterTags[t.shelter_type],t.shelter_type],
+        st:(t['ref:swetrails']||'').split(';').map(stID).filter(Boolean)}];
+    });
+  }
+  function sweItem(x){
+    if(!Array.isArray(x?.type)||x.type.includes('NotExisting'))return null;
+    const types=[];
+    if(x.type.includes('ShelterWind'))types.push('Vindskydd');
+    if(x.type.includes('Firepit'))types.push('Eldstad/grillplats');
+    const id=stID(x.urlId),pos=point(x.latitude,x.longitude);
+    if(!types.length||!id||!pos)return null;
+    return {id,pos,title:x.title||id,types,st:[id],url:'https://swetrails.com/sv/map/poi/'+encodeURIComponent(id)};
+  }
+  function inRadius(items,p,r){
+    return items.map(x=>({...x,d:distance(p,x.pos)})).filter(x=>x.d<=r).sort((a,b)=>a.d-b.d);
+  }
+  async function sweIndex(active,progress,get=requestJSON,wait=()=>new Promise(done=>setTimeout(done,500))){
+    const key='swe-poi-v1';
+    let cache;
+    try{cache=GM_getValue(key,null);}catch{}
+    if(Array.isArray(cache?.items)&&Date.now()-cache.time<7*86400000){
+      progress('Sparade data '+new Date(cache.time).toISOString().slice(0,10));
+      return cache.items;
+    }
+    const items=new Map();
+    let pages=1;
+    for(let page=0;page<pages;page++){
+      if(page)await wait();
+      if(!active())return null;
+      progress('Hämtar sida '+(page+1)+(page?' av '+pages:'')+' · avmarkera för att stoppa');
+      const data=await get('https://swetrails.com/api/poi/all?language=sv&pageSize=100&page='+page,{label:'SweTrails '+(page+1)});
+      if(!active())return null;
+      if(!Array.isArray(data?.items)||data.page!==page||!Number.isInteger(data.totalPages)||data.totalPages<1||data.totalPages>250||!data.items.length)
+        throw Error('Ofullständigt SweTrails-svar');
+      pages=data.totalPages;
+      for(const x of data.items){const item=sweItem(x);if(item)items.set(item.id,item);}
+    }
+    if(!items.size)throw Error('Inga igenkända SweTrails-typer');
+    const result=[...items.values()];
+    try{GM_setValue(key,{time:Date.now(),items:result});progress('Ny hämtning · sparad i sju dagar');}
+    catch{progress('Endast sparad på sidan');}
+    return result;
+  }
+  const extraSources={
+    wdShelter:{name:'Vindskydd · Wikidata',color:'#006c75',load:(p,r)=>requestJSON('https://query.wikidata.org/sparql?format=json&query='+encodeURIComponent(shelterQuery(p,r)),{label:'vindskydd',headers:{Accept:'application/sparql-results+json'}}).then(shelterWD)},
+    osmShelter:{name:'Vindskydd · OSM',color:'#387438',load:(p,r)=>{
+      const q=`[out:json][timeout:20];nwr["amenity"="shelter"]["shelter_type"~"^(lean_to|weather_shelter|picnic_shelter)$"](around:${r},${p.lat},${p.lon});out body center;`;
+      return requestJSON('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q),{label:'vindskydd'}).then(shelterOSM);
+    }},
+    swe:{name:'SweTrails · vindskydd och grillplatser',color:'#a23b76',load:(p,r,active,progress)=>sweIndex(active,progress)}
+  };
   // Exposed only for offline Node regression tests. No page globals are created.
-  if(typeof module==='object'&&module.exports){module.exports={requestJSON,requestLog,osmStatus,point,slugFromURL,normalizedID,parseCoordinateText,pagePoint,nearbyRefs,distance,bbox,classify,parseWD,wdLinkDescriptors,wdQuery,poiQuery,localPOIQuery,globalIDQuery,directMapPOIs,lookupOSM,areaQuery,parseNotes,shape,ringState,locationInShape,boundaryDistance,parseAreas,readOSM};return;}
+  if(typeof module==='object'&&module.exports){module.exports={checkReturn,fetchReturn,sweItem,sweIndex,shelterOSM,shelterWD,shelterQuery,inRadius,stID,requestJSON,requestLog,osmStatus,point,slugFromURL,normalizedID,parseCoordinateText,pagePoint,nearbyRefs,distance,bbox,classify,parseWD,wdLinkDescriptors,wdQuery,poiQuery,localPOIQuery,globalIDQuery,directMapPOIs,lookupOSM,areaQuery,parseNotes,shape,ringState,locationInShape,boundaryDistance,parseAreas,readOSM};return;}
   if(typeof document==='undefined'||!slugFromURL(location.href))return;
   // Self-contained canvas map; overlays work even when the tile server or site CSP blocks tiles.
   const world=(p,z)=>{const n=256*2**z,lat=Math.max(-85.051129,Math.min(85.051129,p.lat));return {x:(p.lon+180)/360*n,y:(1-Math.asinh(Math.tan(rad(lat)))/Math.PI)/2*n};};
@@ -200,7 +310,7 @@
       if(layers.area)for(const a of model?.areas||[]){ctx.beginPath();for(const r of [...a.s.outer,...a.s.inner])line(r,true);ctx.fillStyle=a.state==='inside'?'rgba(0,131,143,.18)':'rgba(116,144,77,.12)';ctx.fill('evenodd');ctx.strokeStyle=a.state==='inside'?C.area:C.near;ctx.lineWidth=2;ctx.stroke();if(a.s.lines.length){ctx.beginPath();for(const r of a.s.lines)line(r);ctx.setLineDash([6,5]);ctx.stroke();ctx.setLineDash([]);}}
       if(layers.roads)for(const road of model?.roads||[]){ctx.beginPath();line(road.g);ctx.strokeStyle='rgba(255,255,255,.75)';ctx.lineWidth=4;ctx.stroke();ctx.strokeStyle='rgba(70,80,91,.76)';ctx.lineWidth=1.6;ctx.stroke();}
       const p=model?.p;if(p){const [x,y]=project(p),mpp=2*Math.PI*6378137*Math.cos(rad(p.lat))/(256*2**zoom);ctx.beginPath();ctx.arc(x,y,model.r/mpp,0,2*Math.PI);ctx.setLineDash([5,4]);ctx.strokeStyle='rgba(194,56,24,.75)';ctx.lineWidth=1.5;ctx.stroke();ctx.setLineDash([]);}
-      const marks=[];if(layers.gp)for(const item of model?.siblings||[])if(item.pos)marks.push({p:item.pos,color:C.sibling,label:item.title,shape:'square'});if(layers.wd)for(const item of model?.wd||[])for(const p of item.points)marks.push({p,color:item.exact?C.wd:C.conflict,label:item.q,shape:'square'});if(layers.osm)for(const o of model?.osm||[])if(o.pos)marks.push({p:o.pos,color:C[o.kind],label:`${o.e.type[0].toUpperCase()}${o.e.id}`,shape:'circle'});if(layers.notes)for(const n of model?.notes||[])marks.push({p:n.pos,color:n.status==='open'?C.note:C.closed,label:`#${n.id}`,shape:'diamond'});if(p)marks.push({p,color:C.gp,label:'Grillplatser.nu',shape:'pin'});
+      const marks=[];if(layers.gp)for(const item of model?.siblings||[])if(item.pos)marks.push({p:item.pos,color:C.sibling,label:item.title,shape:'square'});if(layers.wd)for(const item of model?.wd||[])for(const p of item.points)marks.push({p,color:item.exact?C.wd:C.conflict,label:item.q,shape:'square'});if(layers.osm)for(const o of model?.osm||[])if(o.pos)marks.push({p:o.pos,color:C[o.kind],label:`${o.e.type[0].toUpperCase()}${o.e.id}`,shape:'circle'});if(layers.notes)for(const n of model?.notes||[])marks.push({p:n.pos,color:n.status==='open'?C.note:C.closed,label:`#${n.id}`,shape:'diamond'});marks.push(...(model?.extraMarks||[]));if(p)marks.push({p,color:C.gp,label:'Grillplatser.nu',shape:'pin'});
       // Do not jitter coordinates: draw differently sized symbols and leader labels, so exact overlaps remain honest.
       const labelBoxes=[];for(const m of marks){const [x,y]=project(m.p);if(x<-10||y<-10||x>w+10||y>h+10)continue;ctx.strokeStyle='#fff';ctx.fillStyle=m.color;ctx.lineWidth=2;ctx.beginPath();if(m.shape==='square'){ctx.rect(x-7,y-7,14,14);}else if(m.shape==='diamond'){ctx.moveTo(x,y-7);ctx.lineTo(x+7,y);ctx.lineTo(x,y+7);ctx.lineTo(x-7,y);ctx.closePath();}else ctx.arc(x,y,m.shape==='pin'?5:9,0,2*Math.PI);ctx.fill();ctx.stroke();ctx.font='bold 11px system-ui';const tw=ctx.measureText(m.label).width;let yy=y-10;const lx=x+11;for(let i=0;i<5&&labelBoxes.some(b=>lx<b.x+b.w&&lx+tw>b.x&&yy-11<b.y+13&&yy>b.y);i++)yy+=14;if(lx+tw<w&&yy>11&&yy<h){labelBoxes.push({x:lx,y:yy-11,w:tw});ctx.fillStyle='rgba(255,255,255,.88)';ctx.fillRect(lx-2,yy-11,tw+4,14);ctx.fillStyle='#17212a';ctx.textAlign='left';ctx.fillText(m.label,lx,yy);}}
       const mpp=2*Math.PI*6378137*Math.cos(rad(center.lat))/(256*2**zoom),metres=[1000,500,200,100,50,20,10].find(n=>n/mpp<100)||10,px=metres/mpp;ctx.fillStyle='rgba(255,255,255,.85)';ctx.fillRect(9,h-42,px+12,27);ctx.strokeStyle='#27313c';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(15,h-21);ctx.lineTo(15+px,h-21);ctx.stroke();ctx.fillStyle='#27313c';ctx.font='11px system-ui';ctx.textAlign='left';ctx.fillText(`${metres} m`,15,h-27);
@@ -235,12 +345,113 @@
   const showOnMap=p=>p?el('button',{type:'button',class:'small',onclick:()=>{map.focus(p);mapWrap.scrollIntoView({block:'nearest',behavior:'smooth'});}},'Visa på karta'):null;
   const row=(heading,p,...other)=>el('div',{class:'item'},el('div',{class:'row'},el('div',{class:'name'},heading),showOnMap(p)),...other);
   const noteText=(text)=>el('div',{class:'noresult'},text);
+  const extras=el('div',{class:'legend'}),extraList=el('div',{});
+  mapWrap.append(extras,el('p',{class:'smallprint'},'Valfria lager inom sökradien. Första SweTrails-hämtningen läser alla sidor och sparar ett urval i sju dagar. Eldstad innebär inte att en grill finns.'),extraList);
+  const controlsBySource={};
+  for(const [key,src] of Object.entries(extraSources)){
+    const input=el('input',{type:'checkbox',onchange:()=>refreshExtras()});
+    controlsBySource[key]=input;
+    extras.append(el('label',{},input,el('span',{class:'dot',style:'background:'+src.color}),src.name));
+  }
+  function refreshExtras(){
+    const m=model;
+    m.jobs??={};
+    for(const [key,input] of Object.entries(controlsBySource)){
+      if(!input.checked){delete m.jobs[key];continue;}
+      if(m.jobs[key]||!m.p||reload.disabled)continue;
+      const job=m.jobs[key]={items:[],busy:true,info:'Hämtar…'};
+      const active=()=>model===m&&input.checked&&m.jobs[key]===job;
+      const progress=s=>{if(active()){job.info=s;renderExtras();}};
+      extraSources[key].load(m.p,m.r,active,progress).then(items=>{
+        if(!active()||!items)return;
+        job.items=inRadius(items,m.p,m.r);
+        if(key!=='swe')job.info='';
+      }).catch(e=>{if(active())job.error=e.message;}).finally(()=>{
+        if(active()){job.busy=false;renderExtras();}
+      });
+    }
+    renderExtras();
+  }
+  function renderExtras(){
+    const records=[],blocks=[];
+    for(const [key,input] of Object.entries(controlsBySource)){
+      if(!input.checked)continue;
+      const src=extraSources[key],j=model.jobs?.[key];
+      const status=!j?(reload.disabled?'Väntar på grundkontroll':'Position saknas'):
+        j.error?'Kunde inte kontrolleras · '+j.error:j.busy?j.info:j.items.length+' träffar '+j.info;
+      blocks.push(el('h4',{},src.name+' · '+status));
+      for(const x of j?.items||[]){
+        const other=Object.entries(model.jobs).filter(([k,v])=>k!==key&&v.items.some(y=>y.st.some(id=>x.st.includes(id)))).map(([k])=>extraSources[k].name.split(' · ')[k==='swe'?0:1]);
+        const label=x.types.join(' · ');
+        records.push({p:x.pos,color:src.color,label:(key==='swe'?'ST ':key==='wdShelter'?'WD ':'OSM ')+x.types[0]+(key==='swe'&&x.types.length>1?' + eld':''),shape:'diamond'});
+        blocks.push(row(link(x.url,x.title===x.id?x.id:x.title+' · '+x.id),x.pos,
+          el('p',{},pill(label),pill(fmtDist(x.d)),other.length?pill('Samma SweTrails-ID · '+other.join(', ')):null),
+          ...x.st.filter(()=>key!=='swe').map(id=>link('https://swetrails.com/sv/map/poi/'+encodeURIComponent(id),'SweTrails · '+id))));
+      }
+    }
+    extraList.replaceChildren(...blocks);
+    model.extraMarks=records;
+    map.update(model);
+  }
   function setStatus(k,text,kind=''){const s=sections[k];s.status.textContent=text;s.status.className=`status ${kind}`;}
   function setList(k,items){sections[k].list.replaceChildren(...items);}
   function error(k,e){setStatus(k,'Kunde inte kontrolleras','error');setList(k,[el('p',{class:'danger'},String(e?.message||e)),noteText('Prova Hämta / uppdatera senare. Ett API-fel betyder inte att objektet saknas.')]);}
   function stamp(k,n){setStatus(k,`${n} träff${n===1?'':'ar'} · ${new Date().toLocaleTimeString('sv-SE',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}`,'ok');}
   function wdSummaryLinks(item){return [...osmStatus(item).map(s=>pill(s)),...wdLinkDescriptors(item).map(d=>pill(link(d.url,d.label),d.kind==='wd'?(item.conflict?'conflict':'exact'):'candidate'))];}
-  function updateSummary(){const exactItems=model.wd.filter(i=>i.exact),exact=exactItems.length,osm=model.osm.filter(i=>i.kind==='exact').length,conflict=model.osm.filter(i=>i.kind==='conflict').length;summary.replaceChildren(...(model.wdOK?[pill(`WD ${exact} exakt`,exact?'exact':''),...exactItems.flatMap(wdSummaryLinks)]:[]),...(model.osmOK?[pill(`OSM ${osm} exakt`,osm?'exact':''),pill(`${model.osm.length-osm-conflict} geografiska kandidater`),...(conflict?[pill(`${conflict} annat / motstridigt ID`,'conflict')]:[])]:[]),...(model.areaOK?[pill(`${model.areas.filter(a=>a.state==='inside').length} innehållande ytor`,'area')]:[]),...(model.notesOK?[pill(`${model.notes.filter(n=>n.status==='open').length} öppna Notes`,'note')]:[]));}
+  const paths=el('div',{});
+  ident.append(el('details',{},el('summary',{style:'cursor:pointer'},'Länkade data · vem länkar till vem?'),paths,
+    el('p',{class:'smallprint'},'Pilarna visar uppgifter i Wikidata och OSM. Närhet är inget ID-samband. Ett gemensamt ID innebär inte att originalwebbplatserna länkar tillbaka.')));
+  const tours=el('div',{});
+  ident.append(tours);
+  function renderTours(){
+    tours.replaceChildren();
+    const exact=model.wd.filter(i=>i.exact);
+    if(!model.wdOK)return;
+    const hint=el('p',{class:'smallprint'},'Kontrollera om OSM länkar tillbaka till samma grillplats och Wikidata-objekt. Endast läsning.');
+    tours.append(el('h4',{},'Testa rundtur · grillplatser.nu → Wikidata → OSM → grillplatser.nu'),hint);
+    if(!exact.length)hint.textContent='Ingen exakt P14728-träff. Rundturen kan inte starta.';
+    if(exact.length>1)hint.textContent='Flera QID:n har samma P14728. Granska varje kedja separat.';
+    for(const i of exact){
+      if(!i.osmRefs.length)tours.append(el('p',{},link(WD+i.q,i.q),' · Kedjan stannar vid Wikidata. Inget konkret OSM-ID i svaret.'));
+      for(const ref of i.osmRefs){
+        const result=el('div',{}),btn=el('button',{type:'button'},'Testa rundtur');
+        const owner=model;
+        btn.addEventListener('click',async()=>{
+          btn.disabled=true;result.textContent='Läser OSM…';
+          try{
+            const v=await fetchReturn(ref,slug,i);
+            if(model!==owner)return;
+            const conflict=i.conflict||v.gp==='konflikt'||v.wd==='konflikt';
+            const verdict=conflict?'Motstridiga ID:n':v.complete?'Båda returlänkarna stämmer':v.gp==='OK'?'Tillbaka till rätt grillplats · QID saknas':'Ofullständig rundtur';
+            result.replaceChildren(pill(verdict,conflict?'conflict':v.complete?'exact':'candidate'),
+              el('p',{},'ref:grillplatser.nu · '+v.gp+' · ',v.refs.length?v.refs.join(', '):'förväntat '+slug),
+              el('p',{},'wikidata · '+v.wd+' · ',v.qs.length?v.qs.join(', '):'förväntat '+i.q),
+              ...(v.swe?[el('p',{},'SweTrails P12428 ↔ ref:swetrails · '+v.swe+' · '+i.sweIDs.join(', ')+' ↔ '+v.st.join(', '))]:[]),
+              el('p',{class:'smallprint'},'OSM läst '+new Date().toISOString()+' · ID-kontroll, ingen fysisk verifiering.'));
+          }catch(e){result.textContent='Kunde inte kontrolleras · '+e.message;}
+          finally{btn.disabled=false;}
+        });
+        tours.append(el('div',{class:'item'},link(GP+encodeURIComponent(slug),slug),' → ',link(WD+i.q,i.q),' → ',link(osmURL(ref),osmKey(ref)),' ',btn,result));
+      }
+    }
+  }
+  function renderPaths(){
+    const lines=[];
+    const sw=(id)=>link('https://swetrails.com/sv/map/poi/'+encodeURIComponent(id),'SweTrails · '+id);
+    for(const i of model.wd.filter(i=>i.exact)){
+      lines.push(el('p',{},link(WD+i.q,i.q),' → ',link(WD+'Property:P14728','P14728'),' → ',link(GP+encodeURIComponent(slug),slug)));
+      for(const id of i.sweIDs)lines.push(el('p',{},link(WD+i.q,i.q),' → ',link(WD+'Property:P12428','P12428'),' → ',sw(id)));
+    }
+    for(const {e,kind} of model.osm.filter(x=>x.kind==='exact')){
+      const tags=e.tags||{};
+      const path=(key,dest)=>lines.push(el('p',{},link(osmURL(e),osmKey(e)),' → '+key+' → ',dest));
+      if(tags['ref:grillplatser.nu']?.split(';').some(v=>normalizedID(v)===slug))path('ref:grillplatser.nu',link(GP+encodeURIComponent(slug),slug));
+      for(const q of qids(tags.wikidata))path('wikidata',link(WD+q,q));
+      for(const id of (tags['ref:swetrails']||'').split(';').map(stID).filter(Boolean))path('ref:swetrails',sw(id));
+    }
+    paths.replaceChildren(...(lines.length?lines:['Inga direkta länkar i hämtade resultat ännu.']));
+  }
+  function updateSummary(){renderPaths();const exactItems=model.wd.filter(i=>i.exact),exact=exactItems.length,osm=model.osm.filter(i=>i.kind==='exact').length,conflict=model.osm.filter(i=>i.kind==='conflict').length;summary.replaceChildren(...(model.wdOK?[pill(`WD ${exact} exakt`,exact?'exact':''),...exactItems.flatMap(wdSummaryLinks)]:[]),...(model.osmOK?[pill(`OSM ${osm} exakt`,osm?'exact':''),pill(`${model.osm.length-osm-conflict} geografiska kandidater`),...(conflict?[pill(`${conflict} annat / motstridigt ID`,'conflict')]:[])]:[]),...(model.areaOK?[pill(`${model.areas.filter(a=>a.state==='inside').length} innehållande ytor`,'area')]:[]),...(model.notesOK?[pill(`${model.notes.filter(n=>n.status==='open').length} öppna Notes`,'note')]:[]));}
   function renderSiblings(){setList('siblings',model.siblings.length?model.siblings.map(i=>row(link(i.url,i.title),i.pos,el('p',{},pill('Annat grillplats-ID','conflict'),pill(i.ref),pill(i.pos?fmtDist(i.d):`cirka ${i.metres} m enligt grillsidan`)),i.problem?el('p',{class:'danger'},i.problem):null)):[noteText('Inga andra poster i sidans lista Fler platser i närheten inom vald radie (avrundade avstånd).')]);const failed=model.siblings.filter(i=>i.problem).length;if(failed)setStatus('siblings',`${model.siblings.length} poster · ${failed} koordinatfel`,'error');else stamp('siblings',model.siblings.length);}
   function renderWD(){const items=model.wd.slice().sort((a,b)=>Number(b.exact)-Number(a.exact)||distance(model.p,a.points[0])-distance(model.p,b.points[0]));setList('wd',items.length?items.map(i=>row(link(WD+i.q,i.q+' · '+i.label),i.points[0],el('p',{},pill(i.conflict?'Motstridiga P14728-värden':i.exact?'Exakt P14728':'Annat P14728 – separat kandidat',i.conflict||!i.exact?'conflict':'exact'),...i.refs.map(r=>pill(r))),el('p',{},...osmStatus(i).map(s=>pill(s)),...wdLinkDescriptors(i).filter(d=>d.kind!=='wd').map(d=>pill(link(d.url,d.label),'candidate'))),el('p',{class:'muted'},i.points.length?i.points.map(p=>`${p.lat.toFixed(6)}, ${p.lon.toFixed(6)} · ${fmtDist(distance(model.p,p))}`).join(' | '):'P625 saknas'))):[noteText('Ingen träff på P14728. Det bevisar inte att ett olänkat Wikidata-objekt saknas.')]);if(items.filter(x=>x.exact).length>1)sections.wd.list.prepend(el('p',{class:'alert'},'Flera Wikidata-objekt delar P14728. Kontrollera dubbletter manuellt.'));if(!items.some(x=>x.exact)&&items.length)sections.wd.list.prepend(el('p',{class:'alert'},'Ingen exakt P14728-träff. Närliggande Wikidata-objekt har andra grillplats-ID:n.'));stamp('wd',items.length);}
   function renderOSM(){const items=model.osm;setList('osm',items.length?items.map(i=>row(link(osmURL(i.e),osmKey(i.e)+(i.e.tags?.name?' · '+i.e.tags.name:'')),i.pos,el('p',{},pill(i.label,i.kind),pill(fmtDist(i.d)),...(i.e.auditSources||[]).map(x=>pill(x)),...(i.e.type!=='node'?[pill('OSM bbox-centrum (ungefärlig punkt)')]:[]),...(i.kind==='exact'&&i.d>model.r?[pill('ID-träff utanför sökradien','conflict')]:[])),el('p',{class:'muted'},Object.entries(i.e.tags||{}).filter(([k])=>['amenity','leisure','tourism','fireplace','ref:grillplatser.nu','wikidata','name'].includes(k)).map(([k,v])=>`${k}=${v}`).join(' · ')||'Relevanta taggar saknas'),...(qids(i.e.tags?.wikidata).length?[el('p',{},...qids(i.e.tags.wikidata).map(q=>link(WD+q,q+' ')))]:[]))):[noteText(!model.osmOK?'OSM-kontroll misslyckades – öppna teknisk diagnostik.':model.osmPartial?'Ingen träff i de kontroller som lyckades. Övriga källor kunde inte kontrolleras.':'Ingen OSM-träff med matchande ID eller valda grillplats-/picknicktaggar inom radien.')]);if(items.filter(x=>x.kind==='exact').length>1)sections.osm.list.prepend(el('p',{class:'alert'},'Flera OSM-objekt delar identifierare. Kontrollera dubbletter och geometri manuellt.'));else if(items.length&&!items.some(x=>x.kind==='exact'))sections.osm.list.prepend(el('p',{class:'alert'},'Ingen säker ID-träff. Välj inte närmaste objekt automatiskt.'));stamp('osm',items.length);if(model.osmPartial)setStatus('osm',`${items.length} träffar · delvis kontrollerat`,'loading');if(!model.osmOK)setStatus('osm','Kunde inte kontrolleras','error');if(model.osmDiag?.length){sections.osm.list.prepend(el('details',{class:'smallprint',...(!model.osmOK||model.osmPartial||!items.some(i=>i.kind==='exact')?{open:'open'}:{})},el('summary',{},'Källor & teknisk diagnostik'),...model.osmDiag.map(d=>el('div',{},d)),el('div',{},'Förväntad tagg: ref:grillplatser.nu='+slug),el('div',{},link('https://overpass-turbo.eu/?Q='+encodeURIComponent(globalIDQuery(slug,model.wd.filter(i=>i.exact&&!i.conflict).map(i=>i.q))),'Testa exakt ID i Overpass Turbo'),...(model.p?[' · ',link('https://api.openstreetmap.org/api/0.6/map.json?bbox='+bbox(model.p,Math.min(model.r,500)).join(','),'OSM Map API (JSON)')]:[]))));}}
@@ -248,13 +459,13 @@
   function renderAreas(){const names={inside:'Innehåller grillplatsen',boundary:'På / intill gränsen',outside:'Nära men utanför',unknown:'Geometri ofullständig – osäkert'};setList('area',model.areas.length?model.areas.map(a=>{const t=a.e.tags||{},refs=[...qids(t.wikidata).map(q=>link(WD+q,q+' '))];if(t['ref:NVRID'])refs.push(link('https://skyddadnatur.naturvardsverket.se/sknat/?nvrid='+encodeURIComponent(t['ref:NVRID']),'NVRID '+t['ref:NVRID']));return row(link(osmURL(a.e),t.name||osmKey(a.e)),null,el('p',{},pill(names[a.state],a.state==='inside'?'area':a.state==='unknown'?'candidate':''),pill(areaType(t)),pill(`gräns ${fmtDist(a.d)}`)),el('p',{class:'muted'},osmKey(a.e),' ',...refs));}):[noteText('Inga matchande ytor i OSM inom vald radie eller innehållande träffar via is_in.')]);stamp('area',model.areas.length);}
   function renderNotes(truncated){setList('notes',[...(truncated?[el('p',{class:'alert'},'API nådde 100 Notes i sökrutan. Resultatet kan vara ofullständigt; minska radien.')]:[]),...(model.notes.length?model.notes.map(n=>{const latest=n.comments.at(-1),first=n.comments[0];return row(link(OSM+'note/'+n.id,'Note #'+n.id),n.pos,el('p',{},pill(n.status==='open'?'Öppen':n.status==='closed'?'Stängd':n.status,n.status==='open'?'note':''),pill(fmtDist(n.d)),pill(n.date)),first?.text?el('p',{class:'comment'},first.text):null,latest&&latest!==first?el('p',{class:'comment'},`Senast ${latest.date||''}: ${latest.text||latest.action||''}`):null);}):[noteText('Inga synliga öppna eller stängda Notes inom sökradien.')]),el('p',{},link(OSM+`?lat=${model.p.lat}&lon=${model.p.lon}&zoom=18&layers=N`,'Öppna OSM med Notes'),' · ',link(OSM+`note/new?lat=${model.p.lat}&lon=${model.p.lon}#map=18/${model.p.lat}/${model.p.lon}`,'Skapa ny Note manuellt'))]);stamp('notes',model.notes.length);}
   async function audit(){requestLog.length=0;showLog();const id=++run;reload.disabled=true;const r=Number(radius.value)||250;const a=String(lat.value).trim().replace(',','.'),b=String(lon.value).trim().replace(',','.');let p=point(a,b);if((a||b)&&!p){coordText.textContent='Ogiltiga koordinater. Ange både latitud och longitud.';reload.disabled=false;return;}
-    const manual=p&&(!sourcePoint||distance(p,sourcePoint)>.01);if(p)p={...p,source:manual?'Manuellt angiven position':sourcePoint?.source||'Manuellt angiven position'};model={p,r,siblings:[],wd:[],osm:[],areas:[],roads:[],notes:[]};for(const k of Object.keys(sections)){setStatus(k,'Hämtar…','loading');setList(k,[]);}coordText.textContent=p?`${p.source} · ${p.lat}, ${p.lon} · radie ${r} m`:'Koordinater saknas på sidan. Söker exakt P14728 först.';map.update(model,true);updateSummary();
+    const manual=p&&(!sourcePoint||distance(p,sourcePoint)>.01);if(p)p={...p,source:manual?'Manuellt angiven position':sourcePoint?.source||'Manuellt angiven position'};tours.replaceChildren();model={p,r,siblings:[],wd:[],osm:[],areas:[],roads:[],notes:[]};for(const k of Object.keys(sections)){setStatus(k,'Hämtar…','loading');setList(k,[]);}coordText.textContent=p?`${p.source} · ${p.lat}, ${p.lon} · radie ${r} m`:'Koordinater saknas på sidan. Söker exakt P14728 först.';map.update(model,true);updateSummary();refreshExtras();
     const current=()=>id===run;async function task(k,work){try{await work();}catch(e){if(current())error(k,e);}finally{if(current()){map.update(model);updateSummary();}}}
     async function notesAndArea(){if(!model.p){for(const k of ['area','notes']){setStatus(k,'Ingen position');setList(k,[noteText('Ange koordinater och gör en ny kontroll.')]);}return;}const center=model.p;const nt=task('notes',async()=>{const result=await notesSearch(center,r);if(!current())return;model.notes=result.notes;model.notesOK=true;renderNotes(result.truncated);});const at=task('area',async()=>{const result=await overpass(areaQuery(center,r));if(!current())return;Object.assign(model,parseAreas(result,center,r),{areaOK:true});renderAreas();});await Promise.all([nt,at]);}
     const siblingsTask=task('siblings',async()=>{const result=await fetchNearby(document,slug,model.p,r);if(!current())return;model.siblings=result;renderSiblings();});
     // Query Wikidata first so exact QIDs can be used in the OSM identity query. Notes/areas start after the POI query to avoid simultaneous Overpass jobs.
-    await task('wd',async()=>{const data=await wdSearch(slug,p,r);if(!current())return;model.wd=data;model.wdOK=true;if(!model.p){const exact=data.filter(x=>x.exact&&!x.conflict);if(exact.length===1&&exact[0].points.length===1){const c=exact[0].points[0];model.p={...c,source:`Wikidata ${exact[0].q} (reservposition, ej verifierad mot grillsidan)`};coordText.textContent=`${model.p.source} · ${c.lat}, ${c.lon} · radie ${r} m`;map.update(model,true);}}renderWD();});
+    await task('wd',async()=>{const data=await wdSearch(slug,p,r);if(!current())return;model.wd=data;model.wdOK=true;if(!model.p){const exact=data.filter(x=>x.exact&&!x.conflict);if(exact.length===1&&exact[0].points.length===1){const c=exact[0].points[0];model.p={...c,source:`Wikidata ${exact[0].q} (reservposition, ej verifierad mot grillsidan)`};coordText.textContent=`${model.p.source} · ${c.lat}, ${c.lon} · radie ${r} m`;map.update(model,true);}}renderWD();renderTours();});
     if(!current())return;const exactQ=model.wd.filter(x=>x.exact&&!x.conflict).map(x=>x.q);await task('osm',async()=>{const result=await lookupOSM(slug,exactQ,model.p,r);if(!current())return;model.osmDiag=result.diag;model.osmPartial=result.partial;model.osm=result.elements.map(e=>{const pos=elementPoint(e),c=classify(e,slug,exactQ);return {e,pos,d:distance(model.p,pos),...c};}).sort((a,b)=>({exact:0,conflict:1,candidate:2}[a.kind]-{exact:0,conflict:1,candidate:2}[b.kind]||a.d-b.d));model.osmOK=result.ok;renderOSM();});if(!current())return;
-    await Promise.all([notesAndArea(),siblingsTask]);if(current())reload.disabled=false;
+    await Promise.all([notesAndArea(),siblingsTask]);if(current()){reload.disabled=false;refreshExtras();}
   }
 })();
