@@ -1,4 +1,4 @@
-# Grillplatser.nu · Wikidata ↔ OSM Audit 0.1.1 (beta)
+# Grillplatser.nu · Wikidata ↔ OSM Audit 0.1.2 (beta)
 
 [Issue #5](https://github.com/salgo60/svenska-grillplatser/issues/5) · [Granskningsmönstret för naturreservat #191](https://github.com/salgo60/Naturreservat-Sverige/issues/191)
 
@@ -6,10 +6,12 @@
 
 1. Öppna `grillplatser-audit.user.js` i Tampermonkey (öppna Raw i GitHub eller kopiera scriptet till ett nytt userscript och spara).
 2. Öppna [Akalla gård grillplats väster](https://grillplatser.nu/Grillplats/Visa/Akalla-gard-grillplats-vaster).
-3. Tryck **Granska grillplats · 0.1.1**. Första trycket hämtar data. Använd **Hämta / uppdatera** för nya försök eller ändrad radie (100, 250, 500 eller 1000 m).
+3. Tryck **Granska grillplats · 0.1.2**. Första trycket hämtar data. Använd **Hämta / uppdatera** för nya försök eller ändrad radie (100, 250, 500 eller 1000 m).
 4. Kontrollera identiteten, inte bara den närmaste markören. Den [andra grillplatsen](https://grillplatser.nu/Grillplats/Visa/Akalla-gard-1) har ett eget ID och ligger enligt sidan cirka 0,1 km bort. Klicka på kartlagren för att slå på/av källor.
 
 ## Identifiering och karta
+
+**0.1.2:** exakt Wikidata-QID är klickbart direkt i sammanfattningen. Wikidatas eventuella OSM-referenser (P11693 node, P10689 way, P402 relation) visas som direktlänkar märkta `ej verifierat` och räknas inte som verifierade OSM-träffar. En separat WD/OSM-söklänk till OWL Places tagged API finns även när dessa egenskaper saknas. Närliggande Wikidata-objekt visas i sin egen rad och får inte sammanblandas med vald grillplats.
 
 - **Grillplatser.nu:** koordinatlänken på detaljsidan. Värdet för Akalla väster har kontrollerats på den verkliga sidan: `59.411757, 17.913068`. Scriptet läser dessutom upp till tre andra poster från närhetslistan inom vald radie (inklusive tolerans på 50 m för avrundade avstånd). Varje post behåller eget ID.
 - **Wikidata:** exakta P14728-värden och närliggande P14728-objekt, koordinater via P625. Om ingen exakt träff finns kan det fortfarande finnas ett olänkat Wikidata-objekt. Förväntat testobjekt [Q121296284](https://www.wikidata.org/wiki/Q121296284).
@@ -21,7 +23,7 @@
 ## Testprotokoll
 
 - `node --check grillplatser-audit.user.js`: godkänt.
-- `node --test grillplatser-audit.test.cjs`: 23/23 logiktester godkända (lokala fixtures). Inklusive Akalla-ID:n, koordinater, konflikter, dubblettvärden, geometri med hål och ofullständiga multipolygoner, Notes-radie, separata API-fel samt 8 nya regressioner för direktuppslag och fallback (inklusive `ref:grillplatser.nu` utan Wikidata-taggen).
+- `node --test grillplatser-audit.test.cjs`: 25/25 logiktester godkända (lokala fixtures). Inklusive Akalla-ID:n, koordinater, konflikter, dubblettvärden, geometri med hål och ofullständiga multipolygoner, Notes-radie, separata API-fel samt 8 regressioner för direktuppslag och fallback (inklusive `ref:grillplatser.nu` utan Wikidata-taggen) samt 2 nya tester för klickbara WD/OSM-länkar.
 - `node grillplatser-audit.ui.test.cjs`: förberett integrerat Playwright-test med syntetiska API-svar. **Inte genomfört** här eftersom Chromium inte är installerad på testmaskinen. Kräver Playwright och en fungerande Chromium-installation (`npx playwright install chromium` eller `CHROMIUM_PATH=/path/to/chromium`).
 - Detaljsidan för Akalla väster och dess synliga koordinater/närliggande grillplats verifierade. Live-svar från WDQS, Overpass och Notes samt installation i riktig Tampermonkey är fortfarande oprövade. Ingen av de syntetiska kartpositionerna eller anteckningarna är live-observationer.
 
