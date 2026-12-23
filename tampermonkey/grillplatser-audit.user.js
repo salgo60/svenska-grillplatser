@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Grillplatser.nu · Wikidata ↔ OSM Audit
 // @namespace    https://github.com/salgo60/svenska-grillplatser
-// @version      0.1.4
-// @description  Granska grillplatsens identitet, närliggande kandidater, omgivande ytor och OSM Notes.
+// @version      0.1.6
+// @description  Granska Wikidata, Commons, OSM, vindskydd och SweTrails. Förhandsgranska QuickStatements.
 // @match        https://grillplatser.nu/Grillplats/Visa/*
 // @match        https://www.grillplatser.nu/Grillplats/Visa/*
 // @run-at       document-idle
@@ -11,12 +11,14 @@
 // @grant        GM_setValue
 // @connect      swetrails.com
 // @connect      query.wikidata.org
+// @connect      www.wikidata.org
+// @connect      commons.wikimedia.org
 // @connect      overpass-api.de
 // @connect      api.openstreetmap.org
 // ==/UserScript==
 (function () {
   'use strict';
-  const VERSION = '0.1.4', EARTH = 6371008.8;
+  const VERSION = '0.1.6', EARTH = 6371008.8;
   const GP = 'https://grillplatser.nu/Grillplats/Visa/';
   const WD = 'https://www.wikidata.org/wiki/';
   const OSM = 'https://www.openstreetmap.org/';
@@ -287,7 +289,81 @@
     swe:{name:'SweTrails · vindskydd och grillplatser',color:'#a23b76',load:(p,r,active,progress)=>sweIndex(active,progress)}
   };
   // Exposed only for offline Node regression tests. No page globals are created.
-  if(typeof module==='object'&&module.exports){module.exports={checkReturn,fetchReturn,sweItem,sweIndex,shelterOSM,shelterWD,shelterQuery,inRadius,stID,requestJSON,requestLog,osmStatus,point,slugFromURL,normalizedID,parseCoordinateText,pagePoint,nearbyRefs,distance,bbox,classify,parseWD,wdLinkDescriptors,wdQuery,poiQuery,localPOIQuery,globalIDQuery,directMapPOIs,lookupOSM,areaQuery,parseNotes,shape,ringState,locationInShape,boundaryDistance,parseAreas,readOSM};return;}
+  // Read only. The search index discovers files, MediaInfo verifies each link.
+  const commons='https://commons.wikimedia.org/';
+  const activeClaims=(claims,key)=>(claims[key]||[]).filter(s=>s.rank!=='deprecated');
+  const values=(claims,key)=>activeClaims(claims,key).map(s=>s.mainsnak?.datavalue?.value).filter(v=>v!=null);
+  function mediaCheck(entity,q){
+    const data=entity?.statements||entity?.claims;
+    if(!data||Array.isArray(data)||typeof data!=='object')return {};
+    const claims=activeClaims(data,'P180');
+    const ids=values(data,'P180').map(v=>v.id).filter(Boolean);
+    const match=ids.includes(q);
+    const date=values(data,'P571')[0],cam=values(data,'P1259')[0];
+    const raw=date?.time?.match(/^\+(\d{4}-\d\d-\d\d)T/)?.[1];
+    return {match:match?true:claims.length===ids.length?false:undefined,
+      blocked:(data.P180||[]).some(s=>s.rank==='deprecated'&&s.mainsnak?.datavalue?.value?.id===q),
+      date:raw&&date.precision>=9?raw.slice(0,date.precision>=11?10:date.precision===10?7:4):null,
+      camera:cam&&point(cam.latitude,cam.longitude)};
+  }
+  function qsLine(file,q,hasP18){
+    if(!/^M[1-9]\d*$/.test(file.mid)||!/^Q[1-9]\d*$/.test(q))return '';
+    if(file.match===false&&!file.blocked&&file.sources.has('P18'))return [file.mid,'P180',q].join('\t');
+    if(file.match===true&&hasP18===false&&/^File:[^"\\|\x00-\x1f]+$/u.test(file.title)&&!file.title.includes('||'))
+      return [q,'P18',JSON.stringify(file.title.slice(5))].join('\t');
+    return '';
+  }
+  async function loadCommons(q,slug,get=requestJSON,current=()=>true){
+    if(!/^Q[1-9]\d*$/.test(q))throw Error('Ogiltigt Q-ID');
+    const warnings=[],files=new Map(),api=async(host,params,label)=>{
+      if(!current())throw Error('Avbruten');
+      const url=new URL('w/api.php',host);
+      for(const [k,v] of Object.entries({format:'json',formatversion:2,...params}))url.searchParams.set(k,v);
+      const result=await get(url.href,{timeout:18000,label:q+' '+label});
+      if(!result||result.error||result.errors)throw Error(result?.error?.info||'API-fel');
+      if(result.warnings)warnings.push(label+' · API-varning, resultat kan vara ofullständigt');
+      return result;
+    };
+    const wd=await api('https://www.wikidata.org/',{action:'wbgetentities',ids:q,props:'claims'},'Wikidata');
+    const data=wd.entities?.[q]?.claims;
+    if(!data||!values(data,'P14728').some(v=>normalizedID(v)===normalizedID(slug)))throw Error('P14728 kunde inte bekräftas på Wikidata. Uppdatera och kontrollera ID.');
+    const photos=values(data,'P18').filter(v=>typeof v==='string');
+    const cats=values(data,'P373').filter(v=>typeof v==='string');
+    const hasP18=!!data.P18?.length;
+    async function discover(source,params){
+      try{
+        const result=await api(commons,{action:'query',prop:'imageinfo',iiprop:'url|extmetadata',iiextmetadatafilter:'LicenseShortName',iiurlwidth:250,...params},source);
+        if(result.continue)warnings.push(source+' · första sidan visas');
+        if(!result.query?.pages&&!result.batchcomplete)throw Error('ofullständigt svar');
+        for(const p of result.query?.pages||[]){
+          if(!p.title?.startsWith('File:')||!Number.isSafeInteger(p.pageid)||p.pageid<1){warnings.push(source+' · fil kunde inte läsas');continue;}
+          const mid='M'+p.pageid,info=p.imageinfo?.[0];
+          if(!files.has(mid))files.set(mid,{mid,title:p.title,sources:new Set(),
+            thumb:/^https:\/\/upload\.wikimedia\.org\//.test(info?.thumburl)?info.thumburl:null,
+            license:info?.extmetadata?.LicenseShortName?.value});
+          files.get(mid).sources.add(source);
+        }
+      }catch(e){warnings.push(source+' · '+e.message);}
+    }
+    if(photos.length>10||cats.length>1)warnings.push('Visar högst 10 P18 och första kategorin.');
+    if(photos.length)await discover('P18',{titles:photos.slice(0,10).map(t=>'File:'+t).join('|'),redirects:1});
+    await discover('P180-sökning',{generator:'search',gsrnamespace:6,gsrsearch:'haswbstatement:P180='+q,gsrlimit:20});
+    if(cats.length)await discover('P373',{generator:'categorymembers',gcmtitle:'Category:'+cats[0],gcmtype:'file',gcmlimit:20});
+    const list=[...files.values()];
+    for(let i=0;i<list.length;i+=15){
+      const batch=list.slice(i,i+15);
+      try{
+        const result=await api(commons,{action:'wbgetentities',ids:batch.map(f=>f.mid).join('|')},'MediaInfo');
+        for(const f of batch){
+          const entity=result.entities?.[f.mid];
+          if(entity?.id===f.mid&&entity.missing==null)Object.assign(f,mediaCheck(entity,q));
+          if(f.match==null)warnings.push(f.mid+' · P180 ej verifierat');
+        }
+      }catch(e){warnings.push('MediaInfo · '+e.message);}
+    }
+    return {list,warnings,hasP18,cats};
+  }
+  if(typeof module==='object'&&module.exports){module.exports={mediaCheck,loadCommons,qsLine,checkReturn,fetchReturn,sweItem,sweIndex,shelterOSM,shelterWD,shelterQuery,inRadius,stID,requestJSON,requestLog,osmStatus,point,slugFromURL,normalizedID,parseCoordinateText,pagePoint,nearbyRefs,distance,bbox,classify,parseWD,wdLinkDescriptors,wdQuery,poiQuery,localPOIQuery,globalIDQuery,directMapPOIs,lookupOSM,areaQuery,parseNotes,shape,ringState,locationInShape,boundaryDistance,parseAreas,readOSM};return;}
   if(typeof document==='undefined'||!slugFromURL(location.href))return;
   // Self-contained canvas map; overlays work even when the tile server or site CSP blocks tiles.
   const world=(p,z)=>{const n=256*2**z,lat=Math.max(-85.051129,Math.min(85.051129,p.lat));return {x:(p.lon+180)/360*n,y:(1-Math.asinh(Math.tan(rad(lat)))/Math.PI)/2*n};};
@@ -336,7 +412,7 @@
   const siteAreas=[...document.querySelectorAll('a[href]')].filter(a=>{try{return new URL(a.href).hostname==='skyddadnatur.naturvardsverket.se'&&a.textContent.trim().length>0;}catch{return false;}});if(siteAreas.length)sourceLinks.append(el('p',{},'Skyddad natur enligt grillsidan: ',...siteAreas.slice(0,5).map(a=>link(a.href,a.textContent.trim().replace(/\s+/g,' ')))));
   const ident=el('div',{class:'block'},el('h3',{},'Grillplatsens identitet'),sourceLinks,form,coordText,summary);
   const mapWrap=el('div',{class:'block'},el('h3',{},'Kartjämförelse'));const map=makeMap(mapWrap);const mapCaption=el('p',{class:'smallprint'},'Röd punkt = vald grillplats. Brun fyrkant = annan grillplats på grillplatser.nu. Blå = Wikidata. Grön = OSM med matchande ID, orange = kandidat, lila = annat eller motstridigt ID. Streckad cirkel = sökradie. Ytor och väggeometri är hämtade från OSM.');mapWrap.append(mapCaption);
-  const sections={};for(const [key,name] of [['siblings','Grillplatser.nu – andra poster nära'],['wd','Wikidata'],['osm','OSM – identitet och kandidater'],['area','OSM – omgivande ytor'],['notes','OSM Notes']]){const status=el('span',{class:'status'},'Ej hämtat'),list=el('div',{class:'list'});sections[key]={status,list,block:el('div',{class:'block'},el('div',{class:'headline'},el('h3',{},name),status),list)};}
+  const sections={};for(const [key,name] of [['siblings','Grillplatser.nu – andra poster nära'],['wd','Wikidata'],['commons','Wikimedia Commons'],['osm','OSM – identitet och kandidater'],['area','OSM – omgivande ytor'],['notes','OSM Notes']]){const status=el('span',{class:'status'},'Ej hämtat'),list=el('div',{class:'list'});sections[key]={status,list,block:el('div',{class:'block'},el('div',{class:'headline'},el('h3',{},name),status),list)};}
   const foot=el('p',{class:'footer'},`v${VERSION} · `,link('https://github.com/salgo60/svenska-grillplatser/issues/5','GitHub #5'),' · Läsning, inga automatiska ändringar. En matchande identifierare bevisar inte rätt koordinat eller fysisk grillplats. OSM-ytor är inte officiella föreskrifter.');
   body.append(ident,mapWrap,...Object.values(sections).map(s=>s.block),foot);panel.append(header,body);root.append(panel,launch);
   launch.addEventListener('click',()=>{if(panel.classList.contains('open'))return close();panel.classList.add('open');launch.setAttribute('aria-expanded','true');map.refresh();if(!started){started=true;audit();}});
@@ -453,6 +529,84 @@
   }
   function updateSummary(){renderPaths();const exactItems=model.wd.filter(i=>i.exact),exact=exactItems.length,osm=model.osm.filter(i=>i.kind==='exact').length,conflict=model.osm.filter(i=>i.kind==='conflict').length;summary.replaceChildren(...(model.wdOK?[pill(`WD ${exact} exakt`,exact?'exact':''),...exactItems.flatMap(wdSummaryLinks)]:[]),...(model.osmOK?[pill(`OSM ${osm} exakt`,osm?'exact':''),pill(`${model.osm.length-osm-conflict} geografiska kandidater`),...(conflict?[pill(`${conflict} annat / motstridigt ID`,'conflict')]:[])]:[]),...(model.areaOK?[pill(`${model.areas.filter(a=>a.state==='inside').length} innehållande ytor`,'area')]:[]),...(model.notesOK?[pill(`${model.notes.filter(n=>n.status==='open').length} öppna Notes`,'note')]:[]));}
   function renderSiblings(){setList('siblings',model.siblings.length?model.siblings.map(i=>row(link(i.url,i.title),i.pos,el('p',{},pill('Annat grillplats-ID','conflict'),pill(i.ref),pill(i.pos?fmtDist(i.d):`cirka ${i.metres} m enligt grillsidan`)),i.problem?el('p',{class:'danger'},i.problem):null)):[noteText('Inga andra poster i sidans lista Fler platser i närheten inom vald radie (avrundade avstånd).')]);const failed=model.siblings.filter(i=>i.problem).length;if(failed)setStatus('siblings',`${model.siblings.length} poster · ${failed} koordinatfel`,'error');else stamp('siblings',model.siblings.length);}
+  function commonsView(item,result,box){
+    const {list,warnings,hasP18,cats}=result,q=item.q;
+    const checks=[],output=el('textarea',{readonly:'',rows:3,'aria-label':'QuickStatements för '+q,style:'width:100%;font:12px monospace'});
+    const hint=el('span',{class:'smallprint','aria-live':'polite'});
+    function refresh(){
+      const lines=checks.filter(c=>c.input.checked).map(c=>c.line);
+      output.value=lines.join('\n');
+      output.hidden=!lines.length;
+      hint.textContent=lines.length?' · '+lines.length+' valda · kopiera till '+(hasP18?'Wikimedia Commons':'Wikidata'):' · välj efter bildgranskning';
+    }
+    const parts=[el('div',{class:'name'},link(WD+q,q+' · '+item.label),' · '+list.length+' filer')];
+    if(item.conflict)parts.push(noteText('Motstridiga ID. Förslag avstängda.'));
+    for(const msg of warnings)parts.push(el('div',{class:'alert'},msg));
+    if(cats.length)parts.push(link(commons+'wiki/Category:'+encodeURIComponent(cats[0]),'Öppna kategori · '+cats[0]));
+    parts.push(el('div',{class:'smallprint'},link(commons+'wiki/Special:MediaSearch?type=image&search='+encodeURIComponent('haswbstatement:P180='+q),'Sök fler bilder på Commons'),' · Sökindex kan släpa efter.'));
+    for(const file of list){
+      const {mid,title,sources,match,camera,thumb}=file;
+      const url=commons+'wiki/Special:Redirect/page/'+mid.slice(1);
+      const ref=item.points.length===1?item.points[0]:model.p;
+      const d=distance(camera,ref);
+      const labels=[...sources].filter(s=>s!=='P180-sökning').map(s=>pill(s==='P373'?'Kategori':s,s==='P18'?'exact':''));
+      labels.push(pill(match===true?'P180 ✓':match===false?'P180 saknar '+q:'P180 ej verifierat',match===true?'exact':'candidate'));
+      if(match!==true&&!sources.has('P18'))labels.push(pill('Kandidat','candidate'));
+      const card=row(link(url,mid+' · '+title.slice(5)),camera,
+        el('div',{},...labels,' ',link(commons+'entity/'+mid+'.json','JSON')),
+        el('p',{class:'muted'},[file.date||'Datum saknas',file.license||'Se licens på filsidan',
+          Number.isFinite(d)?'Kamera → '+(item.points.length===1?'P625':'kartpunkt')+' '+(d<100?d.toFixed(1).replace('.',',')+' m':fmtDist(d)):'Kameraavstånd okänt'].join(' · ')));
+      if(thumb){
+        const preview=link(url,'');
+        preview.append(el('img',{src:thumb,alt:title.slice(5),loading:'lazy',referrerpolicy:'no-referrer',style:'display:block;max-width:100%;max-height:150px;border-radius:6px;margin:6px 0'}));
+        card.append(preview);
+      }
+      const line=!item.conflict&&qsLine(file,q,hasP18);
+      if(line){
+        const input=el('input',{type:hasP18?'checkbox':'radio',name:'gp-photo-'+q,onchange:refresh});
+        checks.push({input,line});
+        card.append(el('label',{},input,hasP18?' Jag har granskat motivet · föreslå P180 för '+q:' Föreslå som huvudbild (P18)'));
+      }
+      parts.push(card);
+    }
+    if(!list.length&&!warnings.length)parts.push(noteText('Inga bilder hittades i den här sökningen.'));
+    if(checks.length){
+      const copy=el('button',{type:'button',onclick:async()=>{
+        if(!output.value)return;
+        output.focus();output.select();
+        try{await navigator.clipboard.writeText(output.value);hint.textContent=' · Kopierat';}
+        catch{hint.textContent=' · Texten är markerad. Kopiera med ⌘C eller Ctrl+C.';}
+      }},'Kopiera');
+      refresh();
+      parts.push(el('div',{class:'item'},link('https://quickstatements.toolforge.org/','QuickStatements · '+(hasP18?'Wikimedia Commons':'Wikidata')),hint,output,copy));
+    }
+    box.replaceChildren(...parts);
+  }
+  async function renderCommons(current){
+    const items=model.wd.filter(i=>i.exact);
+    if(!items.length){
+      setStatus('commons',model.wdOK?'Ingen exakt P14728':'Wikidata ej tillgängligt');
+      return;
+    }
+    const boxes=items.map(i=>el('div',{class:'item'},i.q+' · hämtar…'));
+    setList('commons',boxes);
+    let partial=false,total=0;
+    for(const [index,item] of items.entries()){
+      if(!current())return;
+      try{
+        const result=await loadCommons(item.q,slug,requestJSON,current);
+        if(!current())return;
+        commonsView(item,result,boxes[index]);
+        total+=result.list.length;
+        partial||=!!result.warnings.length;
+      }catch(e){
+        if(!current())return;
+        boxes[index].replaceChildren(link(WD+item.q,item.q),noteText('Kontroll misslyckades · '+e.message));
+        partial=true;
+      }
+    }
+    if(current())setStatus('commons',total+' bildträffar'+(partial?' · ofullständig kontroll':''),partial?'error':'ok');
+  }
   function renderWD(){const items=model.wd.slice().sort((a,b)=>Number(b.exact)-Number(a.exact)||distance(model.p,a.points[0])-distance(model.p,b.points[0]));setList('wd',items.length?items.map(i=>row(link(WD+i.q,i.q+' · '+i.label),i.points[0],el('p',{},pill(i.conflict?'Motstridiga P14728-värden':i.exact?'Exakt P14728':'Annat P14728 – separat kandidat',i.conflict||!i.exact?'conflict':'exact'),...i.refs.map(r=>pill(r))),el('p',{},...osmStatus(i).map(s=>pill(s)),...wdLinkDescriptors(i).filter(d=>d.kind!=='wd').map(d=>pill(link(d.url,d.label),'candidate'))),el('p',{class:'muted'},i.points.length?i.points.map(p=>`${p.lat.toFixed(6)}, ${p.lon.toFixed(6)} · ${fmtDist(distance(model.p,p))}`).join(' | '):'P625 saknas'))):[noteText('Ingen träff på P14728. Det bevisar inte att ett olänkat Wikidata-objekt saknas.')]);if(items.filter(x=>x.exact).length>1)sections.wd.list.prepend(el('p',{class:'alert'},'Flera Wikidata-objekt delar P14728. Kontrollera dubbletter manuellt.'));if(!items.some(x=>x.exact)&&items.length)sections.wd.list.prepend(el('p',{class:'alert'},'Ingen exakt P14728-träff. Närliggande Wikidata-objekt har andra grillplats-ID:n.'));stamp('wd',items.length);}
   function renderOSM(){const items=model.osm;setList('osm',items.length?items.map(i=>row(link(osmURL(i.e),osmKey(i.e)+(i.e.tags?.name?' · '+i.e.tags.name:'')),i.pos,el('p',{},pill(i.label,i.kind),pill(fmtDist(i.d)),...(i.e.auditSources||[]).map(x=>pill(x)),...(i.e.type!=='node'?[pill('OSM bbox-centrum (ungefärlig punkt)')]:[]),...(i.kind==='exact'&&i.d>model.r?[pill('ID-träff utanför sökradien','conflict')]:[])),el('p',{class:'muted'},Object.entries(i.e.tags||{}).filter(([k])=>['amenity','leisure','tourism','fireplace','ref:grillplatser.nu','wikidata','name'].includes(k)).map(([k,v])=>`${k}=${v}`).join(' · ')||'Relevanta taggar saknas'),...(qids(i.e.tags?.wikidata).length?[el('p',{},...qids(i.e.tags.wikidata).map(q=>link(WD+q,q+' ')))]:[]))):[noteText(!model.osmOK?'OSM-kontroll misslyckades – öppna teknisk diagnostik.':model.osmPartial?'Ingen träff i de kontroller som lyckades. Övriga källor kunde inte kontrolleras.':'Ingen OSM-träff med matchande ID eller valda grillplats-/picknicktaggar inom radien.')]);if(items.filter(x=>x.kind==='exact').length>1)sections.osm.list.prepend(el('p',{class:'alert'},'Flera OSM-objekt delar identifierare. Kontrollera dubbletter och geometri manuellt.'));else if(items.length&&!items.some(x=>x.kind==='exact'))sections.osm.list.prepend(el('p',{class:'alert'},'Ingen säker ID-träff. Välj inte närmaste objekt automatiskt.'));stamp('osm',items.length);if(model.osmPartial)setStatus('osm',`${items.length} träffar · delvis kontrollerat`,'loading');if(!model.osmOK)setStatus('osm','Kunde inte kontrolleras','error');if(model.osmDiag?.length){sections.osm.list.prepend(el('details',{class:'smallprint',...(!model.osmOK||model.osmPartial||!items.some(i=>i.kind==='exact')?{open:'open'}:{})},el('summary',{},'Källor & teknisk diagnostik'),...model.osmDiag.map(d=>el('div',{},d)),el('div',{},'Förväntad tagg: ref:grillplatser.nu='+slug),el('div',{},link('https://overpass-turbo.eu/?Q='+encodeURIComponent(globalIDQuery(slug,model.wd.filter(i=>i.exact&&!i.conflict).map(i=>i.q))),'Testa exakt ID i Overpass Turbo'),...(model.p?[' · ',link('https://api.openstreetmap.org/api/0.6/map.json?bbox='+bbox(model.p,Math.min(model.r,500)).join(','),'OSM Map API (JSON)')]:[]))));}}
   const areaType=t=>t.boundary||t.leisure||t.landuse||t.natural||t.historic||'skyddat område';
@@ -465,7 +619,7 @@
     const siblingsTask=task('siblings',async()=>{const result=await fetchNearby(document,slug,model.p,r);if(!current())return;model.siblings=result;renderSiblings();});
     // Query Wikidata first so exact QIDs can be used in the OSM identity query. Notes/areas start after the POI query to avoid simultaneous Overpass jobs.
     await task('wd',async()=>{const data=await wdSearch(slug,p,r);if(!current())return;model.wd=data;model.wdOK=true;if(!model.p){const exact=data.filter(x=>x.exact&&!x.conflict);if(exact.length===1&&exact[0].points.length===1){const c=exact[0].points[0];model.p={...c,source:`Wikidata ${exact[0].q} (reservposition, ej verifierad mot grillsidan)`};coordText.textContent=`${model.p.source} · ${c.lat}, ${c.lon} · radie ${r} m`;map.update(model,true);}}renderWD();renderTours();});
-    if(!current())return;const exactQ=model.wd.filter(x=>x.exact&&!x.conflict).map(x=>x.q);await task('osm',async()=>{const result=await lookupOSM(slug,exactQ,model.p,r);if(!current())return;model.osmDiag=result.diag;model.osmPartial=result.partial;model.osm=result.elements.map(e=>{const pos=elementPoint(e),c=classify(e,slug,exactQ);return {e,pos,d:distance(model.p,pos),...c};}).sort((a,b)=>({exact:0,conflict:1,candidate:2}[a.kind]-{exact:0,conflict:1,candidate:2}[b.kind]||a.d-b.d));model.osmOK=result.ok;renderOSM();});if(!current())return;
+    if(!current())return;void renderCommons(current).catch(e=>{if(current())error("commons",e);});const exactQ=model.wd.filter(x=>x.exact&&!x.conflict).map(x=>x.q);await task('osm',async()=>{const result=await lookupOSM(slug,exactQ,model.p,r);if(!current())return;model.osmDiag=result.diag;model.osmPartial=result.partial;model.osm=result.elements.map(e=>{const pos=elementPoint(e),c=classify(e,slug,exactQ);return {e,pos,d:distance(model.p,pos),...c};}).sort((a,b)=>({exact:0,conflict:1,candidate:2}[a.kind]-{exact:0,conflict:1,candidate:2}[b.kind]||a.d-b.d));model.osmOK=result.ok;renderOSM();});if(!current())return;
     await Promise.all([notesAndArea(),siblingsTask]);if(current()){reload.disabled=false;refreshExtras();}
   }
 })();
