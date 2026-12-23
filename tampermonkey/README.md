@@ -1,4 +1,4 @@
-# Grillplatser.nu · Wikidata ↔ OSM Audit 0.1.3 (beta)
+# Grillplatser.nu · Wikidata ↔ OSM Audit 0.1.4 (beta)
 
 [Issue #5](https://github.com/salgo60/svenska-grillplatser/issues/5) · [Granskningsmönstret för naturreservat #191](https://github.com/salgo60/Naturreservat-Sverige/issues/191)
 
@@ -6,10 +6,53 @@
 
 1. Öppna `grillplatser-audit.user.js` i Tampermonkey (öppna Raw i GitHub eller kopiera scriptet till ett nytt userscript och spara).
 2. Öppna [Akalla gård grillplats väster](https://grillplatser.nu/Grillplats/Visa/Akalla-gard-grillplats-vaster).
-3. Tryck **Granska grillplats · 0.1.3**. Första trycket hämtar data. Använd **Hämta / uppdatera** för nya försök eller ändrad radie (100, 250, 500 eller 1000 m).
+3. Tryck **Granska grillplats · 0.1.4**. Första trycket hämtar data. Använd **Hämta / uppdatera** för nya försök eller ändrad radie (100, 250, 500 eller 1000 m).
 4. Kontrollera identiteten, inte bara den närmaste markören. Den [andra grillplatsen](https://grillplatser.nu/Grillplats/Visa/Akalla-gard-1) har ett eget ID och ligger enligt sidan cirka 0,1 km bort. Klicka på kartlagren för att slå på/av källor.
 
 ## Identifiering och karta
+
+## 0.1.4 · [Roadmap #8](https://github.com/salgo60/svenska-grillplatser/issues/8)
+
+**Testa rundtur** under Grillplatsens identitet följer P14728 → QID → P11693/P10689/P402. Ett knapptryck hämtar just det objektet direkt från OSM och jämför `ref:grillplatser.nu` och `wikidata` med startpunkten. Två korrekta returlänkar bekräftar ID-kedjan. Kontrollera fortfarande platsen i fält. Om båda sidor anger SweTrails-ID jämförs även P12428 med `ref:swetrails`. Inga ändringar skickas.
+
+Under kartan finns tre avstängda lager. De följer vald radie vid **Hämta / uppdatera** och påverkar inte antalet exakta grillplatsträffar.
+
+- Wikidata söker med P625 och utvalda P31 även utanför projektet. Lägerplats med skydd märks separat.
+- OSM visar `lean_to`, `picnic_shelter` och `weather_shelter`.
+- [SweTrails](https://github.com/swetrails/swetrails-documentation#crawlers-and-api-users) hämtar den publika listan med `language=sv`, 100 poster i taget. Första gången ca 86 anrop vid 8 573 poster. Avmarkera för att stoppa. Tampermonkey behöver åtkomst till swetrails.com samt GM_getValue och GM_setValue för sju dagars lokal cache. Endast ID, rubrik, position, länk och relevanta typer sparas. `Firepit` betyder eldstad och garanterar ingen grill. [Herrenäs](https://swetrails.com/sv/map/poi/Herren%C3%A4s_Vindskydd) har både ShelterWind och Firepit. Testa vid 59.1159, 12.18625. Bara identiska SweTrails-ID:n ger märkning om gemensamt ID.
+
+<details><summary>P6104 = Q119998612 · inventering 2026-12-23</summary>
+
+[Kör P31-frågan](https://query.wikidata.org/#SELECT%20%3Ftype%20(COUNT(DISTINCT%20%3Fitem)%20AS%20%3Fcount)%20WHERE%20%7B%20%3Fitem%20wdt%3AP6104%20wd%3AQ119998612%20.%20OPTIONAL%20%7B%20%3Fitem%20wdt%3AP31%20%3Ftype%20%7D%20%7D%20GROUP%20BY%20%3Ftype%20ORDER%20BY%20DESC(%3Fcount)). 24 klasser, 0 utan P31. Antal per klass kan överlappa. Flera klasser beskriver annat än vindskydd.
+
+```text
+Q832778 66
+Q182676 25
+Q96650551 14
+Q96620652 14
+Q1797440 13
+Q96357537 11
+Q96391237 8
+Q72697041 5
+Q27108230 5
+Q96650754 4
+Q96399447 4
+Q17087359 3
+Q107338616 2
+Q567998 2
+Q96357520 2
+Q1546788 2
+Q4830453 1
+Q96310233 1
+Q60456301 1
+Q96323701 1
+Q1406318 1
+Q1378975 1
+Q43501 1
+Q99192940 1
+```
+
+</details>
 
 **0.1.3** skiljer mellan inget värde, okänt värde och saknad uppgift för P11693, P10689 och P402 i WDQS. OSM Notes från `prov:wasDerivedFrom/pr:P854` på uttalanden med bästa rang visas som separata källor. Exempel [Slite Lillungsrev](https://grillplatser.nu/Grillplats/Visa/Slite-Lillungsrev) · [Q129652935](https://www.wikidata.org/wiki/Q129652935) · [Note 4398703](https://www.openstreetmap.org/note/4398703).
 
@@ -27,8 +70,8 @@
 ## Testprotokoll
 
 - `node --check grillplatser-audit.user.js`: godkänt.
-- `node --test grillplatser-audit.test.cjs`: 30/30 logiktester godkända (lokala fixtures). Inklusive Akalla-ID:n, koordinater, konflikter, dubblettvärden, geometri med hål och ofullständiga multipolygoner, Notes-radie, separata API-fel samt 8 regressioner för direktuppslag och fallback (inklusive `ref:grillplatser.nu` utan Wikidata-taggen) samt 2 nya tester för klickbara WD/OSM-länkar.
-- `node grillplatser-audit.ui.test.cjs`: förberett integrerat Playwright-test med syntetiska API-svar. **Inte genomfört** här eftersom Chromium inte är installerad på testmaskinen. Kräver Playwright och en fungerande Chromium-installation (`npx playwright install chromium` eller `CHROMIUM_PATH=/path/to/chromium`).
+- `node --test grillplatser-audit.test.cjs`: 39/39 logiktester godkända (lokala fixtures). Inklusive Akalla-ID:n, koordinater, konflikter, dubblettvärden, geometri med hål och ofullständiga multipolygoner, Notes-radie, separata API-fel samt 8 regressioner för direktuppslag och fallback (inklusive `ref:grillplatser.nu` utan Wikidata-taggen) samt 2 nya tester för klickbara WD/OSM-länkar.
+- `node grillplatser-audit.ui.test.cjs`: förberett integrerat Playwright-test med syntetiska API-svar. Chrome kunde inte starta i testmiljön. Kräver Playwright och en fungerande Chromium-installation (`npx playwright install chromium` eller `CHROMIUM_PATH=/path/to/chromium`).
 - Detaljsidan för Akalla väster och dess synliga koordinater/närliggande grillplats verifierade. Live-svar från WDQS, Overpass och Notes samt installation i riktig Tampermonkey är fortfarande oprövade. Ingen av de syntetiska kartpositionerna eller anteckningarna är live-observationer.
 
 ## Kända avgränsningar
