@@ -1,4 +1,4 @@
-# Grillplatser.nu · Wikidata ↔ OSM Audit 0.1.4 (beta)
+# Grillplatser.nu · Wikidata ↔ OSM Audit 0.1.6 (beta)
 
 [Issue #5](https://github.com/salgo60/svenska-grillplatser/issues/5) · [Granskningsmönstret för naturreservat #191](https://github.com/salgo60/Naturreservat-Sverige/issues/191)
 
@@ -6,8 +6,19 @@
 
 1. Öppna `grillplatser-audit.user.js` i Tampermonkey (öppna Raw i GitHub eller kopiera scriptet till ett nytt userscript och spara).
 2. Öppna [Akalla gård grillplats väster](https://grillplatser.nu/Grillplats/Visa/Akalla-gard-grillplats-vaster).
-3. Tryck **Granska grillplats · 0.1.4**. Första trycket hämtar data. Använd **Hämta / uppdatera** för nya försök eller ändrad radie (100, 250, 500 eller 1000 m).
+3. Tryck **Granska grillplats · 0.1.6**. Första trycket hämtar data. Använd **Hämta / uppdatera** för nya försök eller ändrad radie (100, 250, 500 eller 1000 m).
 4. Kontrollera identiteten, inte bara den närmaste markören. Den [andra grillplatsen](https://grillplatser.nu/Grillplats/Visa/Akalla-gard-1) har ett eget ID och ligger enligt sidan cirka 0,1 km bort. Klicka på kartlagren för att slå på/av källor.
+
+## 0.1.6 · Wikimedia Commons och QuickStatements
+
+Ge Tampermonkey läsåtkomst till www.wikidata.org och commons.wikimedia.org. Öppna [Jägarkullens vedförråd](https://grillplatser.nu/Grillplats/Visa/Jagarkullen-vedforrad) och granska sektionen **Wikimedia Commons**. Förväntat resultat för Q142903059 är en rad för M199933162 med P18 och P180, cirka 4,7 m från kameran, utan nytt förslag för samma koppling.
+
+Varje exakt P14728-träff får en egen lista med upp till 10 bilder från P18, 20 sökträffar på P180 och 20 filer direkt i den första P373-kategorin. Sökindex kan släpa efter. Kontrollera motivet visuellt före export. Ett API-fel kan ge en ofullständig lista.
+
+- Markera granskade bilder och kopiera QuickStatements V1 till **Wikimedia Commons** för P180 eller **Wikidata** för P18.
+- Skriptet publicerar inga ändringar. Det kontrollerar länkar, inte om två foton är identiska.
+
+Se [#5](https://github.com/salgo60/svenska-grillplatser/issues/5#issuecomment-8001833618), [#13](https://github.com/salgo60/svenska-grillplatser/issues/13) och [#14](https://github.com/salgo60/svenska-grillplatser/issues/14).
 
 ## Identifiering och karta
 
@@ -69,8 +80,10 @@ Q99192940 1
 
 ## Testprotokoll
 
+- `node grillplatser-audit.mock.cjs` kör ett simulerat paneltest med val och avmarkering av P180 samt kartlagren. Godkänt lokalt. Liveprov av Commons i Tampermonkey återstår.
+
 - `node --check grillplatser-audit.user.js`: godkänt.
-- `node --test grillplatser-audit.test.cjs`: 39/39 logiktester godkända (lokala fixtures). Inklusive Akalla-ID:n, koordinater, konflikter, dubblettvärden, geometri med hål och ofullständiga multipolygoner, Notes-radie, separata API-fel samt 8 regressioner för direktuppslag och fallback (inklusive `ref:grillplatser.nu` utan Wikidata-taggen) samt 2 nya tester för klickbara WD/OSM-länkar.
+- `node --test grillplatser-audit.test.cjs commons.test.cjs`: 48/48 logiktester godkända (lokala fixtures). Inklusive Akalla-ID:n, koordinater, konflikter, dubblettvärden, geometri med hål och ofullständiga multipolygoner, Notes-radie, separata API-fel samt 8 regressioner för direktuppslag och fallback (inklusive `ref:grillplatser.nu` utan Wikidata-taggen) samt 2 nya tester för klickbara WD/OSM-länkar.
 - `node grillplatser-audit.ui.test.cjs`: förberett integrerat Playwright-test med syntetiska API-svar. Chrome kunde inte starta i testmiljön. Kräver Playwright och en fungerande Chromium-installation (`npx playwright install chromium` eller `CHROMIUM_PATH=/path/to/chromium`).
 - Detaljsidan för Akalla väster och dess synliga koordinater/närliggande grillplats verifierade. Live-svar från WDQS, Overpass och Notes samt installation i riktig Tampermonkey är fortfarande oprövade. Ingen av de syntetiska kartpositionerna eller anteckningarna är live-observationer.
 
