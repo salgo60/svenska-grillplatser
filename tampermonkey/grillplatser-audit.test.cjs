@@ -19,3 +19,59 @@ test('incomplete polygon never claimed as containing',()=>{const s=a.shape({type
 test('closed and open Notes: circular radius, not rectangular bbox',()=>{const data={features:[{geometry:{coordinates:[17.913068,59.411757]},properties:{id:123,status:'open',comments:[]}},{geometry:{coordinates:[17.913068,59.412]},properties:{id:124,status:'closed',comments:[]}},{geometry:{coordinates:[17.93,59.43]},properties:{id:125,status:'open'}}]};const n=a.parseNotes(data,center,250);assert.deepEqual(n.notes.map(x=>x.id),['123','124']);});
 test('API errors are not empty results',()=>{assert.throws(()=>a.readOSM({elements:[],remark:'runtime error'}));assert.throws(()=>a.parseWD({},slug));assert.throws(()=>a.parseNotes({},center,250));assert.deepEqual(a.readOSM({elements:[]}),[]);});
 test('nearby distinct site records are selected, not merged',()=>{const one={href:'https://grillplatser.nu/Grillplats/Visa/'+sibling,textContent:'Akalla gård',querySelectorAll:()=>[]};const two={href:'https://grillplatser.nu/Grillplats/Visa/Husby-konsthall',textContent:'Husby konsthall',querySelectorAll:()=>[]};one.parentElement={textContent:'Akalla gård Grillplats 0.1 km bort',querySelectorAll:()=>[one]};two.parentElement={textContent:'Husby konsthall Grillplats 0.7 km bort',querySelectorAll:()=>[two]};const doc={querySelectorAll:()=>[one,two]};assert.deepEqual(a.nearbyRefs(doc,slug,250).map(x=>x.ref),[sibling]);});
+const exactNode={type:'node',id:3438823713,lat:center.lat,lon:center.lon,tags:{'ref:grillplatser.nu':slug}};
+const otherNode={type:'node',id:88,lat:center.lat+0.0001,lon:center.lon+0.0001,tags:{'ref:grillplatser.nu':sibling}};
+test('direct map reads ref even without a grill tag or successful Wikidata search',()=>{const result=a.directMapPOIs({elements:[exactNode,otherNode,{type:'node',id:3,lat:center.lat,lon:center.lon,tags:{amenity:'bench'}}]},slug,[],center,250);assert.deepEqual(result.map(x=>x.id),[3438823713,88]);assert.equal(a.classify(result[0],slug,[]).kind,'exact');assert.equal(a.classify(result[1],slug,[]).kind,'conflict');});
+test('direct Map API ways reconstruct approximate geometry from nodes',()=>{const result=a.directMapPOIs({elements:[{type:'node',id:1,lat:center.lat,lon:center.lon},{type:'node',id:2,lat:center.lat+.0001,lon:center.lon+.0001},{type:'way',id:3,nodes:[1,2],tags:{'ref:grillplatser.nu':slug}}]},slug,[],center,250);assert.equal(result.length,1);assert.equal(result[0].geometry.length,2);});
+test('local exact ref bypasses global Overpass and direct map',async()=>{let calls=0;const out=await a.lookupOSM(slug,[],center,250,{op:async q=>{calls++;assert.ok(q.includes('(around:250,'));return [exactNode];},map:async()=>{throw Error('must not fetch');}});assert.equal(calls,1);assert.equal(out.elements[0].id,3438823713);assert.equal(out.ok,true);assert.equal(out.partial,false);assert.deepEqual(out.elements[0].auditSources,['Overpass lokal']);});
+test('Overpass timeout does not hide an OSM Map API ref match',async()=>{let calls=0;const out=await a.lookupOSM(slug,[],center,250,{op:async()=>{calls++;throw Error('Timeout');},map:async(s,qs,p,r)=>{assert.equal(s,slug);assert.equal(r,250);return [exactNode,otherNode];}});assert.equal(calls,1);assert.equal(out.elements.length,2);assert.equal(out.ok,true);assert.equal(out.partial,false);assert.deepEqual(out.elements[0].auditSources,['OSM Map API']);assert.ok(out.diag.some(x=>x.includes('Timeout')));});
+test('local zero matches, direct map rescues exact ID',async()=>{const out=await a.lookupOSM(slug,[],center,250,{op:async()=>[],map:async()=>[exactNode]});assert.equal(out.elements.length,1);assert.equal(out.scope.globalAttempted,false);});
+test('local and direct zero trigger separate exact global query',async()=>{let calls=0;const out=await a.lookupOSM(slug,[],center,250,{op:async q=>{calls++;if(calls===1)return [otherNode];assert.ok(q.includes('ref:grillplatser.nu'));assert.ok(!q.includes('around:'));return [exactNode];},map:async()=>[otherNode]});assert.equal(out.elements.length,2);assert.equal(calls,2);assert.equal(out.scope.globalOK,true);assert.equal(out.partial,false);});
+test('all OSM sources fail: not a missing-object result',async()=>{const bad=async()=>{throw Error('HTTP 429');};const out=await a.lookupOSM(slug,[],center,250,{op:bad,map:bad});assert.equal(out.ok,false);assert.equal(out.partial,true);assert.equal(out.elements.length,0);assert.ok(out.diag.some(x=>x.includes('429')));});
+test('fallback scope bounded to 500m and partial if requested radius is larger',async()=>{const out=await a.lookupOSM(slug,[],center,1000,{op:async()=>{throw Error('Timeout');},map:async(s,qs,p,r)=>{assert.equal(r,500);return [exactNode];}});assert.equal(out.ok,true);assert.equal(out.partial,true);assert.equal(out.scope.scopedRadius,500);});
+test('WD claims P11693, P10689 and P402 yield deduplicated clickable OSM links, not verified objects',()=>{const row={item:{value:'http://www.wikidata.org/entity/Q121296284'},ref:{value:slug},osmNode:{value:'3438823713'},osmWay:{value:'12'},osmRelation:{value:'99'}};const wd=a.parseWD({results:{bindings:[row,row]}},slug)[0];assert.equal(wd.osmRefs.length,3);const links=a.wdLinkDescriptors(wd);assert.equal(links[0].url,'https://www.wikidata.org/wiki/Q121296284');assert.equal(links[1].url,'https://www.openstreetmap.org/node/3438823713');assert.ok(links.slice(1).every(l=>l.label.includes('ej verifierat')));assert.match(a.wdQuery(slug,center,250),/wdt:P11693/);});
+test('without WD OSM claims create only independent QID lookup link, never a fabricated OSM ID',()=>{const links=a.wdLinkDescriptors({q:'Q121296284',osmRefs:[]});assert.equal(links.length,2);assert.equal(links[1].url,'https://osm.wikidata.link/tagged/api/item/Q121296284');assert.deepEqual(a.wdLinkDescriptors({q:'invalid'}),[]);});
+
+function sample(overrides){
+  const row={item:{value:'http://www.wikidata.org/entity/Q129652935'},ref:{value:slug},...overrides};
+  return a.parseWD({results:{bindings:[row,row]}},slug)[0];
+}
+test('Slite: novalue with PROV note is not a node, way remains valid',()=>{
+  const item=sample({noNode:{value:'true'},osmWay:{value:'123'},noteProperty:{value:'P11693'},noteURL:{value:'https://www.openstreetmap.org/note/4398703'}});
+  assert.deepEqual(a.osmStatus(item),['P11693 · inget värde','P402 · uppgift saknas']);
+  assert.deepEqual(item.osmRefs.map(x=>x.type),['way']);
+  assert.deepEqual(a.wdLinkDescriptors(item).filter(x=>x.kind==='note').map(x=>x.url),['https://www.openstreetmap.org/note/4398703']);
+  assert.match(a.wdQuery(slug,center,250),/prov:wasDerivedFrom\/pr:P854/);
+});
+test('somevalue as bnode or skolem URI never produces a numeric link',()=>{
+  const item=sample({osmNode:{type:'bnode',value:'123'},osmRelation:{type:'uri',value:'http://www.wikidata.org/.well-known/genid/abc'},noteProperty:{value:'P402'},noteURL:{value:'https://badopenstreetmap.org/note/42'}});
+  assert.equal(item.osmRefs.length+item.noteRefs.length,0);
+  assert.deepEqual(a.osmStatus(item),['P11693 · okänt värde','P10689 · uppgift saknas','P402 · okänt värde']);
+});
+test('408 then 200 logs both attempts without query parameters',async t=>{
+  let count=0;
+  t.after(()=>delete global.GM_xmlhttpRequest);
+  global.GM_xmlhttpRequest=o=>o.onload({status:++count===1?408:200,responseText:'{}'});
+  await a.requestJSON('https://overpass-api.de/api/interpreter?data=secret');
+  assert.equal(count,2);
+  assert.match(a.requestLog[0],/UTC .*GET .*2\/2 .*HTTP 200 .*ms/);
+  assert.match(a.requestLog[2],/HTTP 408/);
+  assert.ok(!a.requestLog.join('').includes('secret'));
+});
+test('429 and Retry-After stop retries',async t=>{
+  let count=0;
+  t.after(()=>delete global.GM_xmlhttpRequest);
+  for(const status of [429,503]){
+    global.GM_xmlhttpRequest=o=>{count++;o.onload({status,responseHeaders:status===503?'Retry-After: 60':''});};
+    await assert.rejects(a.requestJSON('https://api.openstreetmap.org/api/0.6/map.json'),/HTTP/);
+  }
+  assert.equal(count,2);
+});
+
+test('Slite: current node and its PROV source remain separate',()=>{
+  const item=sample({osmNode:{value:'14512501778'},noteProperty:{value:'P11693'},noteURL:{value:'https://www.openstreetmap.org/note/4398703'}});
+  const links=a.wdLinkDescriptors(item);
+  assert.equal(links.find(x=>x.kind==='osm').url,'https://www.openstreetmap.org/node/14512501778');
+  assert.equal(links.find(x=>x.kind==='note').url,'https://www.openstreetmap.org/note/4398703');
+  assert.equal(item.osmRefs.length,1);
+});
