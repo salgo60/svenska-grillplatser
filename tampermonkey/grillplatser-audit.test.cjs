@@ -31,3 +31,47 @@ test('all OSM sources fail: not a missing-object result',async()=>{const bad=asy
 test('fallback scope bounded to 500m and partial if requested radius is larger',async()=>{const out=await a.lookupOSM(slug,[],center,1000,{op:async()=>{throw Error('Timeout');},map:async(s,qs,p,r)=>{assert.equal(r,500);return [exactNode];}});assert.equal(out.ok,true);assert.equal(out.partial,true);assert.equal(out.scope.scopedRadius,500);});
 test('WD claims P11693, P10689 and P402 yield deduplicated clickable OSM links, not verified objects',()=>{const row={item:{value:'http://www.wikidata.org/entity/Q121296284'},ref:{value:slug},osmNode:{value:'3438823713'},osmWay:{value:'12'},osmRelation:{value:'99'}};const wd=a.parseWD({results:{bindings:[row,row]}},slug)[0];assert.equal(wd.osmRefs.length,3);const links=a.wdLinkDescriptors(wd);assert.equal(links[0].url,'https://www.wikidata.org/wiki/Q121296284');assert.equal(links[1].url,'https://www.openstreetmap.org/node/3438823713');assert.ok(links.slice(1).every(l=>l.label.includes('ej verifierat')));assert.match(a.wdQuery(slug,center,250),/wdt:P11693/);});
 test('without WD OSM claims create only independent QID lookup link, never a fabricated OSM ID',()=>{const links=a.wdLinkDescriptors({q:'Q121296284',osmRefs:[]});assert.equal(links.length,2);assert.equal(links[1].url,'https://osm.wikidata.link/tagged/api/item/Q121296284');assert.deepEqual(a.wdLinkDescriptors({q:'invalid'}),[]);});
+
+function sample(overrides){
+  const row={item:{value:'http://www.wikidata.org/entity/Q129652935'},ref:{value:slug},...overrides};
+  return a.parseWD({results:{bindings:[row,row]}},slug)[0];
+}
+test('Slite: novalue with PROV note is not a node, way remains valid',()=>{
+  const item=sample({noNode:{value:'true'},osmWay:{value:'123'},noteProperty:{value:'P11693'},noteURL:{value:'https://www.openstreetmap.org/note/4398703'}});
+  assert.deepEqual(a.osmStatus(item),['P11693 · inget värde','P402 · uppgift saknas']);
+  assert.deepEqual(item.osmRefs.map(x=>x.type),['way']);
+  assert.deepEqual(a.wdLinkDescriptors(item).filter(x=>x.kind==='note').map(x=>x.url),['https://www.openstreetmap.org/note/4398703']);
+  assert.match(a.wdQuery(slug,center,250),/prov:wasDerivedFrom\/pr:P854/);
+});
+test('somevalue as bnode or skolem URI never produces a numeric link',()=>{
+  const item=sample({osmNode:{type:'bnode',value:'123'},osmRelation:{type:'uri',value:'http://www.wikidata.org/.well-known/genid/abc'},noteProperty:{value:'P402'},noteURL:{value:'https://badopenstreetmap.org/note/42'}});
+  assert.equal(item.osmRefs.length+item.noteRefs.length,0);
+  assert.deepEqual(a.osmStatus(item),['P11693 · okänt värde','P10689 · uppgift saknas','P402 · okänt värde']);
+});
+test('408 then 200 logs both attempts without query parameters',async t=>{
+  let count=0;
+  t.after(()=>delete global.GM_xmlhttpRequest);
+  global.GM_xmlhttpRequest=o=>o.onload({status:++count===1?408:200,responseText:'{}'});
+  await a.requestJSON('https://overpass-api.de/api/interpreter?data=secret');
+  assert.equal(count,2);
+  assert.match(a.requestLog[0],/UTC .*GET .*2\/2 .*HTTP 200 .*ms/);
+  assert.match(a.requestLog[2],/HTTP 408/);
+  assert.ok(!a.requestLog.join('').includes('secret'));
+});
+test('429 and Retry-After stop retries',async t=>{
+  let count=0;
+  t.after(()=>delete global.GM_xmlhttpRequest);
+  for(const status of [429,503]){
+    global.GM_xmlhttpRequest=o=>{count++;o.onload({status,responseHeaders:status===503?'Retry-After: 60':''});};
+    await assert.rejects(a.requestJSON('https://api.openstreetmap.org/api/0.6/map.json'),/HTTP/);
+  }
+  assert.equal(count,2);
+});
+
+test('Slite: current node and its PROV source remain separate',()=>{
+  const item=sample({osmNode:{value:'14512501778'},noteProperty:{value:'P11693'},noteURL:{value:'https://www.openstreetmap.org/note/4398703'}});
+  const links=a.wdLinkDescriptors(item);
+  assert.equal(links.find(x=>x.kind==='osm').url,'https://www.openstreetmap.org/node/14512501778');
+  assert.equal(links.find(x=>x.kind==='note').url,'https://www.openstreetmap.org/note/4398703');
+  assert.equal(item.osmRefs.length,1);
+});
